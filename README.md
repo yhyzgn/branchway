@@ -14,15 +14,37 @@
 
 ### 查看交互原型页面
 
-在本目录运行任意静态 HTTP 服务并打开 `index.html`；项目当前不需要构建步骤或安装依赖。
+在 `extension/` 目录运行任意静态 HTTP 服务并打开 `side-panel/index.html`；项目当前不需要构建步骤或安装依赖。静态服务的根目录应是 `extension/`，不要从仓库根目录直接打开文档目录。
+
+## 项目目录
+
+```text
+branchway/
+├── README.md
+├── docs/
+│   ├── DEVELOPMENT.md
+│   └── TASKS.md
+└── extension/                 # 在 Chrome 中加载这个目录
+    ├── manifest.json
+    ├── background/
+    │   └── service-worker.js
+    └── side-panel/
+        ├── index.html
+        ├── app.js
+        └── styles.css
+```
+
+根目录只放项目说明；`docs/` 只放开发文档和验收清单；`extension/` 是扩展运行边界。
 
 ## 项目文件
 
-- `manifest.json`、`service-worker.js`：Chrome Manifest V3 扩展配置和侧栏入口。
-- `index.html`、`styles.css`、`app.js`：原型界面、样式和演示交互。
-- `DEVELOPMENT.md`：开发说明、当前边界和验证要求。
-- `TASKS.md`：分阶段任务和验收状态跟踪。
+- `extension/`：可直接加载到 Chrome 的扩展目录。
+- `extension/manifest.json`：Chrome Manifest V3 扩展配置和入口。
+- `extension/background/service-worker.js`：后台服务脚本。
+- `extension/side-panel/`：侧栏页面、样式和演示交互。
+- `docs/DEVELOPMENT.md`：开发说明、当前边界和验证要求。
+- `docs/TASKS.md`：分阶段任务和验收状态跟踪。
 
 ## 开发状态
 
-首版真实平台数据读取、标签页识别和仓库授权仍未实现。开发计划及每项验收状态见 [`TASKS.md`](TASKS.md)。
+首版真实平台数据读取、标签页识别和仓库授权仍未实现。开发计划及每项验收状态见 [`docs/TASKS.md`](docs/TASKS.md)。

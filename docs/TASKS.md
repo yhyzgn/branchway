@@ -126,8 +126,8 @@
 
 - 状态：进行中
 - 页面：本地原型与 Chrome 扩展侧栏。
-- 要做：在真实接口任务开始前继续用原型验证界面；维护 `DEVELOPMENT.md` 与本清单，完成一项后填写证据并更新状态。
+- 要做：在真实接口任务开始前继续用原型验证界面；维护 `docs/DEVELOPMENT.md` 与本清单，完成一项后填写证据并更新状态。
 - 看到：文档状态与实际代码和可见原型一致；每项完成任务都能指出对应检查结果。
 - 必须阻止：把内置演示仓库数据记成 API 接入成功，或把未跑过的检查标为通过。
-- 验证：`node --check app.js`、manifest JSON 解析和 Chrome 加载/交互检查。
+- 验证：`node --check extension/side-panel/app.js`、`extension/manifest.json` JSON 解析和 Chrome 加载/交互检查。
 - 证据：本轮文档已依据当前代码核对；此任务不表示产品功能已验收。

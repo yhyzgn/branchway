@@ -6,7 +6,7 @@
 
 ## 当前状态：交互原型
 
-当前文件是可加载的 Chrome Manifest V3 侧栏原型，不是已接入当前标签页上下文的扩展产品。`app.js` 内的仓库、分支、目录、代码片段和文件大小均为演示数据；侧栏里的主页面是模拟平台页面。文件链接、Raw 和下载操作会根据这些演示数据构造平台 URL，因此不能证明当前仓库中存在该文件或已正确连接平台。
+当前文件是可加载的 Chrome Manifest V3 侧栏原型，不是已接入当前标签页上下文的扩展产品。`extension/side-panel/app.js` 内的仓库、分支、目录、代码片段和文件大小均为演示数据；侧栏里的主页面是模拟平台页面。文件链接、Raw 和下载操作会根据这些演示数据构造平台 URL，因此不能证明当前仓库中存在该文件或已正确连接平台。
 
 原型已演示：
 
@@ -20,26 +20,28 @@
 
 ## 技术和文件
 
-项目目前没有构建工具或依赖清单，原型由静态 HTML、CSS 和 JavaScript 构成。`manifest.json` 声明 Chrome Manifest V3、`sidePanel` 权限和侧栏入口；`service-worker.js` 在安装后设置点击扩展图标打开侧栏；`index.html` 定义侧栏与演示主页面；`styles.css` 定义布局、平台和主题样式；`app.js` 定义演示数据、界面状态、渲染和交互。
+项目目前没有构建工具或依赖清单，原型由静态 HTML、CSS 和 JavaScript 构成。`extension/manifest.json` 声明 Chrome Manifest V3、`sidePanel` 权限和侧栏入口；`extension/background/service-worker.js` 在安装后设置点击扩展图标打开侧栏；`extension/side-panel/index.html` 定义侧栏与演示主页面；`extension/side-panel/styles.css` 定义布局、平台和主题样式；`extension/side-panel/app.js` 定义演示数据、界面状态、渲染和浏览器本地行为。
 
 | 文件 | 责任 |
 |---|---|
-| `manifest.json` | 扩展名称、版本、权限、后台脚本和侧栏入口 |
-| `service-worker.js` | 扩展安装及点击图标时打开侧栏 |
-| `index.html` | 侧栏与原型主页面结构、内置 SVG 图标 |
-| `styles.css` | 布局、响应、GitHub/GitLab 视觉风格和主题 |
-| `app.js` | 演示仓库数据、交互状态、渲染和浏览器本地行为 |
-| `DEVELOPMENT.md` | 开发边界、结构、数据流、实现约定和验证要求 |
-| `TASKS.md` | 按状态维护的实现和验收任务清单 |
+| `extension/manifest.json` | 扩展名称、版本、权限、后台脚本和侧栏入口 |
+| `extension/background/service-worker.js` | 扩展安装及点击图标时打开侧栏 |
+| `extension/side-panel/index.html` | 侧栏与原型主页面结构、内置 SVG 图标 |
+| `extension/side-panel/styles.css` | 布局、响应、GitHub/GitLab 视觉风格和主题 |
+| `extension/side-panel/app.js` | 演示仓库数据、界面状态、渲染和浏览器本地行为 |
+| `docs/DEVELOPMENT.md` | 开发边界、结构、数据流、实现约定和验证要求 |
+| `docs/TASKS.md` | 按状态维护的实现和验收任务清单 |
+
+目录约定：仓库根目录只放项目级入口和说明；`extension/` 是 Chrome 的加载根目录，不能把开发文档或仓库级脚本放进去；`extension/background/` 只放后台脚本；`extension/side-panel/` 只放侧栏页面及其直接资源；`docs/` 只放开发、设计和验收文档。后续出现真实平台代码时，按职责在 `extension/` 内增加 `platforms/`（平台适配器）、`shared/`（跨页面共享类型和工具）等目录，不为尚未存在的代码预建空目录。
 
 ## 本地查看原型
 
 1. 在 Chrome 打开 `chrome://extensions`，启用“开发者模式”。
-2. 选择“加载已解压的扩展程序”，选中本项目目录。
+2. 选择“加载已解压的扩展程序”，选中本项目的 `extension/` 目录。
 3. 点击工具栏上的枝径图标打开侧栏。
-4. 若要查看原型演示主页面，可通过本地静态 HTTP 服务打开 `index.html`；不需要构建步骤。加载到扩展时，浏览器侧栏本身不会与任意 GitHub/GitLab 页面建立真实联动。
+4. 若要查看原型演示主页面，可通过本地静态 HTTP 服务打开 `extension/side-panel/index.html`；不需要构建步骤。加载到扩展时，浏览器侧栏本身不会与任意 GitHub/GitLab 页面建立真实联动。
 
-修改 HTML/CSS/JS 后刷新扩展或重新加载页面。扩展后台脚本变更时，在扩展管理页重新加载扩展。
+修改 `extension/side-panel/` 下的 HTML/CSS/JS 后刷新扩展或重新加载页面。修改后台脚本或 `extension/manifest.json` 后，在扩展管理页重新加载扩展。
 
 ## 目标结构和数据流
 
@@ -83,11 +85,11 @@ flowchart LR
 
 ## 验证要求
 
-每个任务完成时在 `TASKS.md` 更新状态，并写明验证证据（命令、检查的交互或截图记录）及未解决风险。不得将原型演示数据的表现记为真实平台接口通过。
+每个任务完成时在 `docs/TASKS.md` 更新状态，并写明验证证据（命令、检查的交互或截图记录）及未解决风险。不得将原型演示数据的表现记为真实平台接口通过。
 
 真实数据开发阶段至少逐平台验证：公开仓库、私有仓库无授权和获授权、无权访问、无效仓库、分支与标签切换、深层 GitLab 群组路径、空目录/空结果、路径不存在、文本文件、二进制/大文件、限流或网络错误。覆盖扩展侧栏实际运行环境，而不只在静态网页预览中检查。
 
-现阶段没有自动化测试或构建命令。更改纯原型后，至少执行 `node --check app.js` 并通过 Chrome 加载观察对应交互。新增或改变真实行为时，补充覆盖用户可见结果的自动化检查；每次只运行直接覆盖本次修改和受影响调用方的检查。
+现阶段没有自动化测试或构建命令。更改纯原型后，至少执行 `node --check extension/side-panel/app.js` 并通过 Chrome 加载观察对应交互。新增或改变真实行为时，补充覆盖用户可见结果的自动化检查；每次只运行直接覆盖本次修改和受影响调用方的检查。
 
 ## 尚待决定或核验
 
