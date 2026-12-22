@@ -4,9 +4,9 @@
 
 枝径是面向 GitHub、GitLab 的浏览器侧栏文件导航工具。用户在代码托管平台查看仓库时，通过侧栏选择仓库和分支、浏览目录、搜索文件路径、收藏文件，并在主页面查看所选文件。后续可用同一套仓库接口增加其他 Git 平台。
 
-## 当前状态：交互原型
+## 当前状态：公共仓库浏览
 
-当前文件是可加载的 Chrome Manifest V3 侧栏原型，不是已接入当前标签页上下文的扩展产品。`extension/side-panel/app.js` 内的仓库、分支、目录、代码片段和文件大小均为演示数据；侧栏里的主页面是模拟平台页面。文件链接、Raw 和下载操作会根据这些演示数据构造平台 URL，因此不能证明当前仓库中存在该文件或已正确连接平台。
+Chrome Manifest V3 侧栏已接入当前标签页上下文和 GitHub/GitLab 公共 API。扩展页面显示真实公共仓库的目录、分支/标签、路径搜索结果，并把文件点击导航到当前标签页的 GitHub/GitLab 原生文件页面。独立打开 `extension/side-panel/index.html` 时仍使用演示数据；演示页面不能证明远端接口行为。
 
 原型已演示：
 
@@ -16,11 +16,36 @@
 - 文件和仓库收藏、最近打开、显示隐藏文件、目录排序、紧凑行距；其中浏览状态使用网页 `localStorage` 保存。
 - 左右侧栏位置、浅色/深色/跟随系统主题，以及快捷键和操作说明。
 
-除静态示意外，功能的真实平台数据、当前标签页识别、授权、错误处理和真实浏览器平台页面中的跳转尚未实现。
+当前标签页识别、公共和获授权 GitHub/GitLab 仓库浏览、设备授权界面及扩展本地令牌存储已接入。用户在侧栏填写自有 GitHub App Client ID 或 GitLab OAuth Application ID；设备授权由后台脚本发起和轮询，令牌不返回侧栏，由后台代理为所有平台只读 API 请求添加 Bearer 头。Client ID 按平台保存在当前浏览器配置文件的 `chrome.storage.local`；替换 ID 会清除该平台旧令牌和待授权记录，清空后保存会移除 ID。初始 Client ID 配置为空，不需要修改源码或把自己的 ID 提交进仓库。实际 OAuth 在线验收需要配置应用 ID 与授权账号；自建主机仍未实现。
+
+## 注册并配置 OAuth Client ID
+
+只需要公开的 Client ID，不需要 Client Secret。不要把 Secret 粘贴进扩展、写进 `extension/shared/platform-config.mjs` 或提交到仓库。每个浏览器配置文件分别保存自己的 ID。
+
+### GitHub App
+
+1. 打开 [新建 GitHub App](https://github.com/settings/apps/new)，或在 GitHub 个人账户头像菜单进入 **Settings → Developer settings → GitHub Apps → New GitHub App**。
+2. 填应用名称。此扩展用设备授权，**Callback URL 不参与这个流程**；无需为侧栏配置回调服务。
+3. 选中 **Enable Device Flow**。
+4. 在 **Repository permissions** 中将 **Contents** 设为 **Read-only**；**Metadata** 保持 **Read-only**（GitHub 要求的仓库元数据只读权限）。不要添加写权限，也不需要配置 Webhook。
+5. 创建 App 后，从 App 设置页复制 **Client ID**，不是 App ID 或 Client Secret。需要访问组织仓库时，组织还必须允许/安装该 App；令牌本身不会扩大当前 GitHub 账号的权限。
+6. 在枝径侧栏打开“平台账户”，粘贴 GitHub App Client ID，点“保存 Client ID”，再点“使用 GitHub 登录”。按侧栏显示的授权码在 GitHub 页面确认。
+
+### GitLab OAuth 应用
+
+1. 打开 [GitLab 用户应用设置](https://gitlab.com/-/profile/applications)，或从头像菜单进入 **Edit profile → Access → Applications → Add new application**。
+2. 填名称。GitLab 表单要求 **Redirect URI**；设备授权流程不会使用它，可填写一个你控制的 HTTPS 页面地址，例如项目主页。不要把它当作侧栏回调地址。
+3. 只选择 **read_api**。不要选择完整读写范围 **api**。如果应用表单显示 **Device authorization grant**，启用它。
+4. 保存应用后复制 **Application ID**（侧栏把它称为 Client ID）。不要复制或填写 **Secret**。
+5. 在枝径侧栏“平台账户”中粘贴 GitLab Application ID，点“保存 Client ID”，再点“使用 GitLab 登录”。按侧栏显示的授权码在 GitLab 页面确认。
+
+保存 Client ID 后即可点“使用…登录”。若粘贴错误，可重新填写并保存；ID 改变时旧令牌会被删除。要清除配置，把字段清空后点“保存 Client ID”。移除本地 ID/令牌不会撤销 GitHub 或 GitLab 账号设置里的授权；需要撤销时到平台的已授权应用页面操作。
+
+GitHub 参考：[注册 GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)、[设备授权流程](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)。GitLab 参考：[OAuth 2.0 设备授权流程](https://docs.gitlab.com/api/oauth2/#device-authorization-grant-flow)、[GitLab OAuth 应用设置](https://docs.gitlab.com/integration/oauth_provider/)。
 
 ## 技术和文件
 
-项目目前没有构建工具或依赖清单，原型由静态 HTML、CSS 和 JavaScript 构成。`extension/manifest.json` 声明 Chrome Manifest V3、`sidePanel` 权限和侧栏入口；`extension/background/service-worker.js` 在安装后设置点击扩展图标打开侧栏；`extension/side-panel/index.html` 定义侧栏与演示主页面；`extension/side-panel/styles.css` 定义布局、平台和主题样式；`extension/side-panel/app.js` 定义演示数据、界面状态、渲染和浏览器本地行为。
+项目目前没有构建工具或依赖清单，原型和 URL 解析测试使用浏览器原生 API 与 Node.js 内置测试模块。`tests/repository-context.test.mjs` 覆盖仓库 URL 解析。`extension/manifest.json` 声明 Chrome Manifest V3、`sidePanel` 权限和侧栏入口；`extension/background/service-worker.js` 在安装后设置点击扩展图标打开侧栏；`extension/side-panel/index.html` 定义侧栏与演示主页面；`extension/side-panel/styles.css` 定义布局、平台和主题样式；`extension/side-panel/app.js` 定义演示数据、界面状态、渲染和浏览器本地行为。
 
 | 文件 | 责任 |
 |---|---|
@@ -28,18 +53,25 @@
 | `extension/background/service-worker.js` | 扩展安装及点击图标时打开侧栏 |
 | `extension/side-panel/index.html` | 侧栏与原型主页面结构、内置 SVG 图标 |
 | `extension/side-panel/styles.css` | 布局、响应、GitHub/GitLab 视觉风格和主题 |
-| `extension/side-panel/app.js` | 演示仓库数据、界面状态、渲染和浏览器本地行为 |
+| `extension/side-panel/app.js` | 侧栏状态、真实文件树、搜索、主页面导航和静态演示 |
+| `extension/platforms/public-repository.mjs` | GitHub/GitLab 统一 API、可选 Bearer 授权、分支/标签、目录/路径索引、链接和下载 |
+| `extension/shared/platform-config.mjs` | 平台 API 地址、设备授权端点和请求的只读范围 |
+| `extension/shared/device-authorization.mjs` | Client ID 管理、设备授权、轮询、续期、本地令牌存储及安全请求代理 |
+| `extension/shared/repository-context.mjs` | GitHub/GitLab URL 解析和安全上下文整理 |
+| `tests/repository-context.test.mjs` | Node.js 内置测试，验证支持与拒绝的 URL |
+| `tests/public-repository.test.mjs` | 注入式 fetch 测试，验证两平台适配、分页、SHA、下载和 API 错误 |
+| `tests/device-authorization.test.mjs` | 验证设备授权轮询、令牌存储边界、续期、Client ID 变更和只读 API 代理 |
 | `docs/DEVELOPMENT.md` | 开发边界、结构、数据流、实现约定和验证要求 |
 | `docs/TASKS.md` | 按状态维护的实现和验收任务清单 |
 
-目录约定：仓库根目录只放项目级入口和说明；`extension/` 是 Chrome 的加载根目录，不能把开发文档或仓库级脚本放进去；`extension/background/` 只放后台脚本；`extension/side-panel/` 只放侧栏页面及其直接资源；`docs/` 只放开发、设计和验收文档。后续出现真实平台代码时，按职责在 `extension/` 内增加 `platforms/`（平台适配器）、`shared/`（跨页面共享类型和工具）等目录，不为尚未存在的代码预建空目录。
+目录约定：仓库根目录只放项目级入口和说明；`extension/` 是 Chrome 的加载根目录，不能把开发文档或仓库级脚本放进去；`extension/background/` 只放后台脚本；`extension/side-panel/` 只放侧栏页面及其直接资源；`extension/shared/` 放扩展各部分共用的纯逻辑；`docs/` 放开发、设计和验收文档；`tests/` 放不需要扩展运行环境的 Node.js 单元测试。后续出现真实平台代码时，按职责在 `extension/` 内增加 `platforms/`（平台适配器）、`shared/`（跨页面共享类型和工具）等目录，不为尚未存在的代码预建空目录。
 
 ## 本地查看原型
 
 1. 在 Chrome 打开 `chrome://extensions`，启用“开发者模式”。
 2. 选择“加载已解压的扩展程序”，选中本项目的 `extension/` 目录。
 3. 点击工具栏上的枝径图标打开侧栏。
-4. 若要查看原型演示主页面，可通过本地静态 HTTP 服务打开 `extension/side-panel/index.html`；不需要构建步骤。加载到扩展时，浏览器侧栏本身不会与任意 GitHub/GitLab 页面建立真实联动。
+4. 若要查看原型演示主页面，可通过本地静态 HTTP 服务打开 `extension/side-panel/index.html`；不需要构建步骤。加载到扩展后，打开公共仓库会显示真实文件树；选择文件会更新原仓库标签页。
 
 修改 `extension/side-panel/` 下的 HTML/CSS/JS 后刷新扩展或重新加载页面。修改后台脚本或 `extension/manifest.json` 后，在扩展管理页重新加载扩展。
 
@@ -60,24 +92,22 @@ flowchart LR
 
 推荐按下列界面无关的操作组织适配器：
 
-- `resolveContext(url)`：解析受支持的仓库页面；不支持或无法解析时返回可说明的结果。
-- `listRefs(repo)`：读取分支和标签。
-- `listTree(repo, ref, path)`：按需读取目录内容。
-- `readFile(repo, ref, path)`：读取文件元数据和文本内容。
-- `searchPaths(repo, ref, query, scope)`：按名称或路径查找文件，不冒充代码内容搜索。
-- `buildWebUrl(repo, ref, path)`：生成仓库文件链接。
+- `parseRepositoryContext(url)`：解析 `github.com` 或 `gitlab.com` 的仓库 URL，返回仓库路径、页面类型、引用字符串和文件/目录路径；不支持或无法解析时返回可说明的状态。调用方在 `extension/background/service-worker.js` 监听活动标签页和导航，并把上下文发送给侧栏。带斜线的分支名与路径仅靠 URL 片段无法无歧义分开，首版按第一个片段识别引用，不猜测余下的分支名。
+- 公共仓库适配器读取默认分支、分支和标签、按目录读取文件树，并通过递归目录索引提供路径搜索。搜索只取文件路径，不取文件正文。
+- 选择文件时，扩展将同一仓库标签页导航到平台原生文件页面；Raw 和下载分别使用固定平台 URL 或公共文件 API。
+- 分支/标签选择使用对应提交 SHA 读取目录数据，避免同名分支和标签读错版本；平台文件页链接仍使用显示名称。
 - Raw URL 和下载链接应在适配器中按平台规则生成，并分别处理私有仓库访问和浏览器下载限制。
 
 统一仓库身份至少区分平台、主机、仓库路径；GitLab 项目路径允许多层群组。引用（分支或标签）和文件路径应作为分开的字段处理。用户数据不可仅以仓库短名称作为键。
 
 ## 实现约定
 
-- 先保持只读：不申请写权限，不实现编辑或提交。
-- 以当前标签页为上下文。标签页切换或导航后，必须更新侧栏仓库和文件状态；解析失败时明确显示原因，不保留看似有效的旧仓库内容。
+- 先保持只读：不申请写权限，不实现编辑或提交。令牌配置只用于读取 API；浏览器扩展不定义或保存 `client_secret`。
+- 以当前标签页为上下文。只为 `https://github.com/*`、`https://api.github.com/*` 和 `https://gitlab.com/*` 声明主机权限，不声明宽泛的 `tabs` 权限。标签页切换或导航后，取消旧请求；解析失败时明确显示原因，不保留看似有效的旧仓库内容。文件跳转只更新提供上下文的原标签页，并在更新前核对仓库身份。
 - 目录按需展开加载；切换引用后重新确认当前路径存在。数据未取到时不能继续显示旧引用的文件内容。
-- 搜索明确区分仓库范围和当前目录范围，并支持加载中、无结果和请求失败状态。
+- 搜索明确区分仓库范围和当前目录范围，并支持加载中、无结果和请求失败状态。GitHub 递归树若返回 truncated 或超过其目录端点 1000 项限制，不能把部分结果显示成完整搜索结果。
 - 区分未授权、无权访问、仓库不存在、网络失败、限流、路径不存在和不支持预览的文件。错误信息给出用户能采取的下一步。
-- 私有仓库的访问令牌不得放入日志、URL、同步存储或页面 DOM。申请权限遵循完成只读浏览所需的最小范围；令牌保存方式和 OAuth 流程在实现前核对平台官方要求。
+- Client ID 可由用户在侧栏本地设置；它是公开标识，不作为密钥。访问令牌只存 `chrome.storage.local`，并将其访问级别设为 `TRUSTED_CONTEXTS`；不使用 `storage.sync`，不把令牌返回侧栏、注入页面、放入 URL 或日志。扩展不保存 Client Secret。Chrome 本地存储没有由扩展实现的额外加密；设备或浏览器配置文件受入侵时令牌仍可能被读取，不能将其描述成端到端加密。GitHub App 仅需 Contents/Metadata 只读权限；GitLab OAuth 请求只读 `read_api`。
 - 当前原型使用网页 `localStorage` 保存偏好、收藏和最近记录。真实扩展应迁移到 `chrome.storage.local`，不要保存可避免保存的仓库内容；明确用户数据删除入口及其影响。
 - 页面内容使用 DOM API 和 `textContent` 显示，不把仓库文件或 API 文本拼进 `innerHTML`。
 - 所有按钮和菜单支持键盘操作；弹层具有可读名称、展开状态和清晰焦点。遵守减少动态效果设置。
@@ -89,12 +119,12 @@ flowchart LR
 
 真实数据开发阶段至少逐平台验证：公开仓库、私有仓库无授权和获授权、无权访问、无效仓库、分支与标签切换、深层 GitLab 群组路径、空目录/空结果、路径不存在、文本文件、二进制/大文件、限流或网络错误。覆盖扩展侧栏实际运行环境，而不只在静态网页预览中检查。
 
-现阶段没有自动化测试或构建命令。更改纯原型后，至少执行 `node --check extension/side-panel/app.js` 并通过 Chrome 加载观察对应交互。新增或改变真实行为时，补充覆盖用户可见结果的自动化检查；每次只运行直接覆盖本次修改和受影响调用方的检查。
+现阶段没有构建命令；URL 解析与公共 API 适配器使用 Node.js 内置测试。更改脚本后执行 `node --check extension/side-panel/app.js`、`node --check extension/background/service-worker.js`、`node --check extension/platforms/public-repository.mjs`，并运行 `node --test tests/repository-context.test.mjs tests/public-repository.test.mjs tests/device-authorization.test.mjs`。通过 Chrome 扩展侧栏检查 GitHub 和 GitLab 真实公共仓库浏览。新增或改变真实行为时，补充覆盖用户可见结果的自动化检查；每次只运行直接覆盖本次修改和受影响调用方的检查。
 
 ## 尚待决定或核验
 
-- 首版是否必须支持私有仓库；若是，授权流程应进入真实数据接入之前的优先任务。
-- GitHub/GitLab OAuth、个人访问令牌或平台会话复用的可用方式、权限范围和审核要求，需要按官方文档及实际扩展分发方式确认。
+- 公开仓库匿名访问保持可用；私有仓库需要在侧栏保存 Client ID 并完成平台设备授权。公共 API 的 404 无法区分仓库不存在和私有仓库，因此提示两种可能，不声称已判断用户权限。扩展移除本地令牌不等于撤销平台侧授权。
+- 首次上线前需为 GitHub 注册启用设备授权、Contents/Metadata 只读权限的 GitHub App；GitLab 注册支持设备授权的 OAuth 应用。当前接入固定为 `github.com` 和 `gitlab.com`，未接入自建主机或 OAuth 撤销。
 - GitLab.com 与自建 GitLab 的主机发现、配置和授权范围。
 - 真实平台文件打开位置、Raw/下载行为和大文件预览限制。
 - 目标浏览器除 Chrome 外是否包括 Edge，以及扩展商店发布方式。

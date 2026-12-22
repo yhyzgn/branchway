@@ -2,11 +2,13 @@
   "manifest_version": 3,
   "name": "枝径 · Git 仓库导航",
   "version": "0.1.0",
-  "description": "GitHub 与 GitLab 文件浏览侧栏的交互原型。",
+  "description": "在侧栏中只读浏览 GitHub 与 GitLab 仓库，默认匿名访问公共仓库，文件在平台主页面打开。",
   "minimum_chrome_version": "116",
-  "permissions": ["sidePanel"],
+  "permissions": ["sidePanel", "storage"],
+  "host_permissions": ["https://github.com/*", "https://api.github.com/*", "https://gitlab.com/*"],
   "background": {
-    "service_worker": "background/service-worker.js"
+    "service_worker": "background/service-worker.js",
+    "type": "module"
   },
   "action": {
     "default_title": "打开仓库导航侧栏"

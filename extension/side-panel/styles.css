@@ -566,6 +566,20 @@ button { -webkit-tap-highlight-color: transparent; }
 .toast { position: fixed; z-index: 50; right: 425px; bottom: 20px; max-width: min(360px, calc(100vw - 32px)); padding: 10px 13px; border: 1px solid #d8e2dc; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px rgba(23, 38, 33, .14); color: #3c5f4e; font-size: 11px; line-height: 1.45; }
 body.sidebar-left .toast { right: auto; left: 425px; }
 .help-dialog { width: min(390px, calc(100vw - 32px)); padding: 19px; border: 1px solid #d9e0e7; border-radius: 12px; background: #fff; color: var(--ink); box-shadow: 0 18px 55px rgba(22, 34, 48, .2); }
+.auth-provider { margin: 13px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.auth-provider h3 { margin: 0; font-size: 13px; }
+.auth-provider p, .auth-explainer, .auth-device { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.auth-provider p { margin: 5px 0 10px; }
+.auth-client-field { display: block; margin: 9px 0 5px; color: var(--muted); font-size: 10px; }
+.auth-client-input { box-sizing: border-box; width: 100%; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.auth-save-client { margin: 5px 0 2px; }
+.auth-dialog { max-height: calc(100vh - 32px); overflow: auto; }
+.auth-action { height: 32px; margin-top: 3px; }
+.auth-signout { margin-left: 10px; }
+.auth-device { display: grid; gap: 8px; margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.auth-device strong { color: var(--ink); font: 650 20px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; }
+.auth-device a { color: var(--accent); }
+:root[data-theme="dark"] .auth-provider, :root[data-theme="dark"] .auth-device { border-color: var(--line); background: #252e37; }
 .help-dialog::backdrop { background: rgba(22, 32, 45, .24); }
 .help-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .help-kicker { color: var(--accent); font-size: 9px; font-weight: 700; }
@@ -602,6 +616,36 @@ body.sidebar-left .toast { right: auto; left: 425px; }
   .action-button { padding: 0 7px; font-size: 8px; }
 }
 
+body.context-aware .browser-chrome,
+body.context-aware .host-page,
+body.context-aware .repo-section,
+body.context-aware .ref-section,
+body.context-aware .search-section,
+body.context-aware .view-tabs,
+body.context-aware .panel-content,
+body.context-aware .panel-footer { display: none; }
+body.context-aware.live-ready .repo-section,
+body.context-aware.live-ready .ref-section,
+body.context-aware.live-ready .search-section,
+body.context-aware.live-ready .view-tabs,
+body.context-aware.live-ready .panel-content,
+body.context-aware.live-ready .panel-footer { display: flex; }
+body.context-aware.live-ready .search-section,
+body.context-aware.live-ready .panel-content { display: block; }
+body.context-aware .demo-shell { min-height: 0; }
+body.context-aware .repo-trigger:disabled { opacity: 1; cursor: default; }
+.directory-status { padding: 8px 18px; text-align: left; white-space: normal; }
+body.context-aware .workspace { min-height: 100vh; }
+body.context-aware .sidebar { width: 100%; height: 100vh; flex: 1; border: 0; box-shadow: none; }
+.page-context { padding: 17px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.page-context-heading { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.page-context-mark { min-width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; background: var(--accent-soft); color: var(--accent-strong); font-size: 10px; font-weight: 700; }
+.page-context-mark.gitlab { background: #fff0e6; color: #b83c1a; }
+.page-context > strong { display: block; margin-top: 14px; color: var(--ink); font-size: 16px; font-weight: 650; overflow-wrap: anywhere; }
+.page-context > p { margin: 7px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+:root[data-theme="dark"] .page-context-mark.gitlab { background: #48271f; color: #ffab91; }
+
+[hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
   ::view-transition-group(host-page), ::view-transition-group(sidebar) { animation-duration: .01ms; }

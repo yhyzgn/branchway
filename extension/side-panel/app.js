@@ -1,3 +1,7 @@
+import { createRepositoryClient } from "../platforms/public-repository.mjs";
+import { AUTH_VARIABLES } from "../shared/platform-config.mjs";
+import { parseRepositoryContext } from "../shared/repository-context.mjs";
+
 (() => {
   const file = (path) => ({ type: "file", path, name: path.split("/").at(-1) });
   const folder = (path, children) => ({ type: "folder", path, name: path.split("/").at(-1), children });
@@ -226,6 +230,19 @@
     position: persisted.position === "left" ? "left" : "right",
     theme: ["system", "light", "dark"].includes(persisted.theme) ? persisted.theme : "system",
     refSearch: "",
+    pageContext: { status: globalThis.chrome?.runtime?.sendMessage ? "loading" : "demo" },
+    pageContextUpdatedAt: 0,
+    liveRepo: null,
+    liveClient: null,
+    liveStatus: "idle",
+    liveError: "",
+    directories: new Map(),
+    paths: null,
+    pathsStatus: "idle",
+    pathsError: "",
+    refsStatus: "idle",
+    refsError: "",
+    refsNext: { branch: 1, tag: 1 },
   };
 
   const $ = (selector) => document.querySelector(selector);
@@ -251,6 +268,13 @@
   const toast = $("#toast");
   const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
   let toastTimer;
+  let liveController;
+  const authTimers = new Map();
+  const authFlowIds = { GitHub: 0, GitLab: 0 };
+  let activeAuthProvider = "";
+  const authStatuses = { GitHub: { authorized: false }, GitLab: { authorized: false } };
+  let contextKey = "";
+  let searchTimer;
 
   validateDemoData();
 
@@ -299,12 +323,12 @@
   }
 
   function currentRepo() {
-    return repositories[state.repoId];
+    return state.liveRepo || repositories[state.repoId];
   }
 
   function collectFiles(entries = currentRepo().tree, output = []) {
     for (const entry of entries) {
-      if (entry.type === "folder") collectFiles(entry.children, output);
+      if (entry.type === "folder") collectFiles(entry.children || [], output);
       else output.push(entry);
     }
     return output;
@@ -395,7 +419,20 @@
         const group = document.createElement("div");
         group.className = "tree-subgroup";
         group.setAttribute("role", "group");
-        for (const child of sortedEntries(entry.children)) group.append(renderTreeNode(child, depth + 1));
+        for (const child of sortedEntries(entry.children || [])) group.append(renderTreeNode(child, depth + 1));
+        if (state.liveRepo) {
+          const directory = state.directories.get(entry.path);
+          if (!directory || directory.status !== "ready") {
+            const status = document.createElement("button");
+            status.type = "button";
+            status.className = "text-button directory-status";
+            status.textContent = directory?.error || "正在加载目录…";
+            status.disabled = directory?.status !== "error";
+            status.dataset.action = "retry-directory";
+            status.dataset.path = entry.path;
+            group.append(status);
+          } else if (!entry.children.length) group.append(createEmptyOption("空目录"));
+        }
         wrapper.append(group);
       }
       return wrapper;
@@ -422,6 +459,10 @@
       button.type = "button";
       button.dataset.action = action;
       button.dataset.path = path;
+      if (state.liveRepo) {
+        const entry = findEntry(path) || state.paths?.find((item) => item.path === path);
+        button.disabled = entry?.type === "submodule";
+      }
       button.setAttribute("aria-label", `${label} ${path}`);
       button.title = label;
       button.append(createIcon(icon));
@@ -474,7 +515,7 @@
       button.textContent = entry.label;
       root.append(button);
     });
-    $("#tree-count").textContent = state.query ? "" : `${collectFiles().length} 个文件`;
+    $("#tree-count").textContent = state.query ? "" : state.liveRepo ? `已加载 ${collectFiles().length} 个文件` : `${collectFiles().length} 个文件`;
   }
 
   function renderTree() {
@@ -482,8 +523,28 @@
     const treeList = $("#tree-list");
     const empty = $("#tree-empty");
     const query = state.query.trim().toLocaleLowerCase();
-    if (query) {
-      const results = collectFiles().filter((entry) => {
+    if (state.liveRepo && state.liveStatus !== "ready") {
+      treeList.replaceChildren();
+      treeList.hidden = true;
+      empty.hidden = false;
+      $("#tree-empty-title").textContent = state.liveStatus === "error" ? "无法加载文件树" : "正在加载文件树…";
+      $("#tree-empty-message").textContent = state.liveError;
+      $("#clear-search").textContent = "重新加载";
+      return;
+    }
+    $("#clear-search").textContent = "清除搜索";
+    if (query || (state.liveRepo && state.fileType !== "all")) {
+      if (state.liveRepo && state.pathsStatus !== "ready") {
+        treeList.replaceChildren();
+        treeList.hidden = true;
+        empty.hidden = false;
+        $("#tree-empty-title").textContent = state.pathsStatus === "error" ? "无法搜索文件路径" : "正在读取文件路径…";
+        $("#tree-empty-message").textContent = state.pathsError || "只读取目录索引，不下载文件内容；大仓库可能需要更长时间。";
+        $("#clear-search").textContent = state.pathsStatus === "error" ? "重试搜索" : "清除搜索";
+        return;
+      }
+      const results = (state.liveRepo ? state.paths : collectFiles()).filter((entry) => {
+        if (!state.showHidden && entry.path.split("/").some((part) => part.startsWith("."))) return false;
         if (state.scope === "current" && state.currentPath && !entry.path.startsWith(`${state.currentPath}/`)) return false;
         const kind = fileKind(entry.path);
         if (state.fileType !== "all" && kind.category !== state.fileType) return false;
@@ -521,6 +582,11 @@
     group.setAttribute("aria-label", `${currentRepo().owner}/${currentRepo().name} 文件`);
     for (const entry of sortedEntries(currentRepo().tree)) group.append(renderTreeNode(entry));
     treeList.append(group);
+    if (state.liveRepo && !currentRepo().tree.length) {
+      empty.hidden = false;
+      $("#tree-empty-title").textContent = "仓库为空";
+      $("#tree-empty-message").textContent = "当前仓库还没有可浏览的文件。";
+    }
   }
 
   function renderSearchResult(entry) {
@@ -540,7 +606,7 @@
     name.className = "tree-label";
     name.textContent = entry.name;
     const path = document.createElement("small");
-    path.textContent = entry.path;
+    path.textContent = state.liveRepo ? `${currentRepo().repositoryPath} · ${state.ref} · ${entry.path}` : entry.path;
     copy.append(name, path);
     main.append(copy);
     row.append(main, createFileActions(entry.path));
@@ -683,7 +749,85 @@
     if (cursor < text.length) container.append(document.createTextNode(text.slice(cursor)));
   }
 
+  function renderPageContext() {
+    const context = state.pageContext;
+    document.documentElement.dataset.theme = state.theme === "system" ? (systemTheme.matches ? "dark" : "light") : state.theme;
+    if (context.status === "supported") {
+      document.documentElement.dataset.provider = context.provider === "GitLab" ? "gitlab" : "github";
+    } else {
+      delete document.documentElement.dataset.provider;
+    }
+    const mark = $("#page-context-mark");
+    const repository = $("#page-context-repository");
+    const detail = $("#page-context-detail");
+    $("#page-context").hidden = false;
+    mark.classList.toggle("gitlab", context.provider === "GitLab");
+
+    if (context.status === "loading") {
+      mark.textContent = "…";
+      $("#page-context-state").textContent = "正在识别当前标签页…";
+      repository.textContent = "";
+      detail.textContent = "";
+      return;
+    }
+
+    if (context.status !== "supported") {
+      mark.textContent = "?";
+      $("#page-context-state").textContent = context.reason === "unavailable" ? "无法读取当前标签页" : "当前页面不是受支持的仓库页面";
+      repository.textContent = "";
+      detail.textContent = context.reason === "unsupported-host"
+        ? "当前支持 github.com 和 gitlab.com；自建 Git 服务尚未接入。"
+        : "打开 GitHub 或 GitLab 仓库页面后，这里会显示仓库和路径。";
+      return;
+    }
+
+    mark.textContent = context.provider === "GitLab" ? "GL" : "GH";
+    $("#page-context-state").textContent = "已识别当前仓库";
+    repository.textContent = context.repositoryPath;
+    const location = context.ref
+      ? `${context.ref}${context.filePath ? ` / ${context.filePath}` : ""}`
+      : context.view === "repository" ? "仓库页面" : "未识别分支或文件路径";
+    $("#page-context-state").textContent = state.liveStatus === "error" ? "无法读取仓库" : "正在读取仓库…";
+    const access = state.liveRepo?.authenticated ? "已授权访问" : "匿名读取公共仓库";
+    detail.textContent = state.liveError || `${context.provider} · ${context.host} · ${location}。${access}，不使用登录 Cookie。`;
+  }
+
+  function applyPageContext(context, updatedAt = 0) {
+    if (updatedAt && updatedAt < state.pageContextUpdatedAt) return;
+    if (updatedAt) state.pageContextUpdatedAt = updatedAt;
+    const next = context?.status ? context : { status: "unsupported", reason: "unavailable" };
+    const key = JSON.stringify(next);
+    if (key === contextKey) return;
+    contextKey = key;
+    const previous = state.pageContext;
+    state.pageContext = next;
+    const sameRepository = next.status === "supported" && previous.tabId === next.tabId && previous.host === next.host && previous.repositoryPath === next.repositoryPath;
+    if (sameRepository && state.liveRepo && state.liveStatus === "ready" && next.ref === state.ref) {
+      if (next.view === "blob") state.selectedPath = next.filePath;
+      render();
+      return;
+    }
+    if (next.status !== "supported") {
+      liveController?.abort();
+      state.liveRepo = null;
+      state.liveStatus = "idle";
+      closePopovers();
+      render();
+      return;
+    }
+    void loadRepository();
+  }
+
   function render() {
+    const live = state.pageContext.status !== "demo";
+    document.body.classList.toggle("context-aware", live);
+    document.body.classList.toggle("live-ready", live && !!state.liveRepo);
+    if (live && !state.liveRepo) {
+      renderPageContext();
+      $("#retry-repository").hidden = state.liveStatus !== "error";
+      return;
+    }
+    $("#page-context").hidden = true;
     const repo = currentRepo();
     const sidebarLeft = state.position === "left";
     $(".workspace").classList.toggle("sidebar-left", sidebarLeft);
@@ -692,13 +836,18 @@
     document.documentElement.dataset.provider = repo.provider === "GitLab" ? "gitlab" : "github";
     $("#position-select").value = state.position;
     $("#theme-select").value = state.theme;
-    renderHostPage();
+    if (!live) renderHostPage();
+    repoTrigger.disabled = live;
+    $("#position-select").disabled = live;
+    $("#position-select").title = live ? "浏览器侧栏位置请在浏览器设置中更改" : "";
+    $("#repository-source").textContent = live ? (state.liveRepo?.authenticated ? "已授权仓库 · 只读" : "公共仓库 · 只读") : "本地演示数据";
+    $("#connection-status").textContent = live ? (state.liveRepo?.authenticated ? "已授权访问" : "匿名访问") : "未连接 GitHub / GitLab";
     $("#provider-mark").textContent = repo.provider === "GitLab" ? "GL" : "GH";
     $("#provider-mark").classList.toggle("gitlab", repo.provider === "GitLab");
     $("#repo-host").textContent = `${repo.provider} · ${repo.host}`;
     $("#repo-label").textContent = `${repo.owner} / ${repo.name}`;
     $("#ref-name").textContent = state.ref;
-    $("#ref-kind").textContent = state.refKind === "tag" ? "标签" : "分支";
+    $("#ref-kind").textContent = state.refKind === "tag" ? "标签" : state.refKind === "commit" ? "提交" : "分支";
     $("#repo-star").setAttribute("aria-pressed", String(state.repoFavorites.has(state.repoId)));
     $("#repo-star").setAttribute("aria-label", state.repoFavorites.has(state.repoId) ? "取消收藏仓库" : "收藏仓库");
     $("#saved-count").textContent = String([...state.favorites].filter((key) => key.startsWith(`${state.repoId}:`)).length);
@@ -718,7 +867,24 @@
     else renderActivity();
   }
 
-  function openFile(path) {
+  async function openFile(path) {
+    if (state.liveRepo) {
+      if (state.liveStatus !== "ready") { showToast("请等待当前版本加载完成。"); return; }
+      try {
+        const tab = await chrome.tabs.get(state.pageContext.tabId);
+        const context = parseRepositoryContext(tab.url || tab.pendingUrl);
+        if (context.host !== state.pageContext.host || context.repositoryPath !== state.pageContext.repositoryPath) {
+          showToast("仓库页面已变化，请在当前仓库重新选择文件。");
+          return;
+        }
+        const entry = findEntry(path) || state.paths?.find((item) => item.path === path);
+        const url = entry?.type === "submodule" ? buildFileUrl(path).replace("/blob/", "/tree/") : buildFileUrl(path);
+        await chrome.tabs.update(tab.id, { url });
+      } catch {
+        showToast("无法打开原仓库标签页，请重新打开侧栏。");
+        return;
+      }
+    }
     state.selectedPath = path;
     state.recent = [
       { repoId: state.repoId, path, label: "刚刚打开" },
@@ -760,6 +926,7 @@
     if (state.expanded.has(path)) state.expanded.delete(path);
     else state.expanded.add(path);
     state.currentPath = path;
+    if (state.liveRepo && state.expanded.has(path)) void loadDirectory(path);
     render();
   }
 
@@ -826,6 +993,7 @@
       button.type = "button";
       button.dataset.refName = ref.name;
       button.dataset.refKind = ref.type;
+      button.dataset.refSha = ref.sha;
       button.setAttribute("role", "option");
       const copy = document.createElement("span");
       copy.className = "popover-option-copy";
@@ -839,7 +1007,16 @@
       button.append(copy, check);
       list.append(button);
     }
-    if (refs.length === 0) list.append(createEmptyOption("没有匹配的版本"));
+    if (refs.length === 0) list.append(createEmptyOption(state.refsStatus === "loading" ? "正在加载版本…" : "没有匹配的版本"));
+    if (state.liveRepo && (state.refsNext[state.refPickerType] || state.refsError)) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "text-button";
+      more.dataset.loadRefs = "true";
+      more.disabled = state.refsStatus === "loading";
+      more.textContent = state.refsError || (state.refsStatus === "loading" ? "正在加载…" : "加载更多版本");
+      list.append(more);
+    }
   }
 
   function createEmptyOption(message) {
@@ -847,6 +1024,89 @@
     empty.className = "popover-empty";
     empty.textContent = message;
     return empty;
+  }
+
+  async function backgroundRequest(type, detail = {}) {
+    if (!globalThis.chrome?.runtime?.sendMessage) throw new Error("授权登录只能在已安装的浏览器扩展中使用。");
+    const result = await chrome.runtime.sendMessage({ type, ...detail });
+    if (result?.error) throw new Error(result.error);
+    return result;
+  }
+
+  function platformFetch(context) {
+    return async (url, options = {}) => {
+      options.signal?.throwIfAborted();
+      const result = await backgroundRequest("PLATFORM_FETCH", {
+        provider: context.provider,
+        url: String(url),
+        init: { method: options.method || "GET", headers: [...new Headers(options.headers || {})] },
+      });
+      options.signal?.throwIfAborted();
+      const body = result.base64 ? Uint8Array.from(atob(result.body), (character) => character.charCodeAt(0)) : result.body;
+      return new Response(body, { status: result.status, statusText: result.statusText, headers: result.headers });
+    };
+  }
+
+  function updateAuthView(provider, status) {
+    authStatuses[provider] = status;
+    const authorized = status.authorized;
+    const clientField = $(`#${provider.toLowerCase()}-client-id`);
+    if (typeof status.clientId === "string") clientField.value = status.clientId;
+    const configured = Boolean(status.clientId || AUTH_VARIABLES[provider]?.oauthClientId);
+    $(`#${provider.toLowerCase()}-auth-status`).textContent = authorized ? "已连接；令牌保存在此浏览器。" : status.pending ? "等待你在平台完成授权…" : configured ? "未连接" : "尚未配置平台应用 Client ID。";
+    $(`[data-auth-provider="${provider}"]`).textContent = authorized ? `重新登录 ${provider}` : `使用 ${provider} 登录`;
+    $(`[data-auth-provider="${provider}"]`).disabled = !configured;
+    $(`[data-signout-provider="${provider}"]`).hidden = !authorized;
+  }
+
+  async function refreshAuthView(provider) {
+    const status = await backgroundRequest("AUTH_STATUS", { provider });
+    updateAuthView(provider, status);
+    if (status.pending) {
+      activeAuthProvider = provider;
+      $("#auth-device").hidden = false;
+      $("#auth-device-message").textContent = `等待你在 ${provider} 页面确认授权…`;
+      $("#auth-device-link").href = status.pending.verificationUrl;
+      $("#auth-device-code").textContent = status.pending.userCode;
+      if (!authTimers.has(provider)) scheduleAuthorizationPoll(provider, status.pending.interval, status.pending.expiresAt);
+    }
+    return status;
+  }
+
+  function scheduleAuthorizationPoll(provider, interval, expiresAt) {
+    clearTimeout(authTimers.get(provider));
+    authTimers.set(provider, setTimeout(() => void pollAuthorization(provider, interval, expiresAt), interval * 1000));
+  }
+
+  async function pollAuthorization(provider, interval, expiresAt) {
+    authTimers.delete(provider);
+    const flow = authFlowIds[provider];
+    if (Date.now() >= expiresAt) {
+      await backgroundRequest("AUTH_CANCEL", { provider });
+      updateAuthView(provider, { authorized: false });
+      activeAuthProvider = "";
+      $("#auth-device-message").textContent = "授权码已过期，请重新登录。";
+      return;
+    }
+    try {
+      const result = await backgroundRequest("AUTH_POLL", { provider });
+      if (flow !== authFlowIds[provider]) return;
+      if (result.pending) {
+        const nextInterval = result.interval || interval;
+        $("#auth-device-message").textContent = `等待你在 ${provider} 页面确认授权…`;
+        scheduleAuthorizationPoll(provider, nextInterval, expiresAt);
+        return;
+      }
+      $("#auth-device").hidden = true;
+      activeAuthProvider = "";
+      await refreshAuthView(provider);
+      showToast(`${provider} 已连接`);
+      if (state.pageContext.status === "supported" && state.pageContext.provider === provider) void loadRepository();
+    } catch (error) {
+      if (flow !== authFlowIds[provider]) return;
+      $("#auth-device-message").textContent = error.message;
+      updateAuthView(provider, { authorized: Boolean(authStatuses[provider]?.authorized) });
+    }
   }
 
   function showToast(message) {
@@ -866,6 +1126,7 @@
   }
 
   function buildFileUrl(path) {
+    if (state.liveRepo) return state.liveClient.buildFileUrl(state.ref, path);
     const repo = currentRepo();
     const encodedRef = encodeURIComponent(state.ref);
     const encodedPath = path.split("/").map(encodeURIComponent).join("/");
@@ -875,6 +1136,7 @@
   }
 
   function buildRawFileUrl(path) {
+    if (state.liveRepo) return state.liveClient.buildRawUrl(state.ref, path);
     const repo = currentRepo();
     const encodedRef = encodeURIComponent(state.ref);
     const encodedPath = path.split("/").map(encodeURIComponent).join("/");
@@ -884,22 +1146,34 @@
   }
 
   async function downloadFile(path) {
+    const filename = path.split("/").at(-1);
     try {
-      const response = await fetch(buildRawFileUrl(path));
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const url = URL.createObjectURL(await response.blob());
+      if (state.liveRepo && state.liveStatus !== "ready") { showToast("请等待当前版本加载完成。"); return; }
+      let blob;
+      if (state.liveRepo) blob = await state.liveClient.downloadFile(state.refSha, path, { signal: liveController.signal });
+      else {
+        const response = await fetch(buildRawFileUrl(path));
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        blob = await response.blob();
+      }
+      const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = path.split("/").at(-1);
+      link.download = filename;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(`已开始下载 ${link.download}`);
-    } catch {
-      showToast("下载失败：平台未能提供此文件，请重试或打开 Raw 文件。");
+    } catch (error) {
+      if (error.name !== "AbortError") showToast(state.liveRepo ? error.message : "下载失败：平台未能提供此文件，请重试或打开 Raw 文件。");
     }
   }
 
-  function chooseRef(name, kind) {
+  function chooseRef(name, kind, sha) {
+    if (state.liveRepo) {
+      closePopovers();
+      void loadVersion(sha, kind, state.currentPath, false, false, name);
+      return;
+    }
     state.ref = name;
     state.refKind = kind;
     closePopovers();
@@ -921,6 +1195,7 @@
     });
     renderRefOptions();
     togglePopover(refPopover, refTrigger);
+    if (state.liveRepo && !currentRepo().refs.some((ref) => ref.type === "branch")) void loadRefs();
   });
   moreButton.addEventListener("click", () => togglePopover(morePopover, moreButton));
 
@@ -934,11 +1209,13 @@
     if (option) setRepo(option.dataset.repoId);
   });
   $("#ref-options").addEventListener("click", (event) => {
+    if (event.target.closest("[data-load-refs]")) void loadRefs();
     const option = event.target.closest("[data-ref-name]");
-    if (option) chooseRef(option.dataset.refName, option.dataset.refKind);
+    if (option) chooseRef(option.dataset.refName, option.dataset.refKind, option.dataset.refSha);
   });
   document.querySelectorAll("[data-ref-type]").forEach((tab) => tab.addEventListener("click", () => {
     state.refPickerType = tab.dataset.refType;
+    if (state.liveRepo && !currentRepo().refs.some((ref) => ref.type === state.refPickerType)) void loadRefs();
     document.querySelectorAll("[data-ref-type]").forEach((item) => {
       const active = item === tab;
       item.classList.toggle("is-active", active);
@@ -950,10 +1227,18 @@
   fileSearch.addEventListener("input", (event) => {
     state.query = event.target.value;
     state.view = "files";
+    if (state.pathsStatus === "error") state.pathsStatus = "idle";
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => void loadSearchPaths(), 250);
     render();
   });
   $("#scope-select").addEventListener("change", (event) => { state.scope = event.target.value; render(); });
-  $("#type-select").addEventListener("change", (event) => { state.fileType = event.target.value; render(); });
+  $("#type-select").addEventListener("change", (event) => {
+    state.fileType = event.target.value;
+    if (state.pathsStatus === "error") state.pathsStatus = "idle";
+    void loadSearchPaths();
+    render();
+  });
   $("#show-hidden").addEventListener("change", (event) => {
     state.showHidden = event.target.checked;
     saveState();
@@ -1003,6 +1288,7 @@
     const button = event.target.closest("[data-action]");
     if (!button) return;
     if (button.dataset.action === "folder") toggleFolder(button.dataset.path);
+    if (button.dataset.action === "retry-directory") void loadDirectory(button.dataset.path);
     if (button.dataset.action === "open-file") openFile(button.dataset.path);
     if (button.dataset.action === "star-file") toggleFavorite(button.dataset.path);
     if (button.dataset.action === "open-raw") window.open(buildRawFileUrl(button.dataset.path), "_blank", "noopener,noreferrer");
@@ -1023,6 +1309,8 @@
     render();
   });
   $("#clear-search").addEventListener("click", () => {
+    if (state.liveRepo && state.liveStatus === "error") { void loadVersion(state.refSha, state.refKind, "", false, false, state.ref); return; }
+    if (state.liveRepo && state.pathsStatus === "error") { state.pathsStatus = "idle"; void loadSearchPaths(); return; }
     fileSearch.value = "";
     state.query = "";
     render();
@@ -1045,7 +1333,7 @@
     if (state.selectedPath) copyText(state.selectedPath, "文件路径");
   });
   $("#host-copy-link").addEventListener("click", () => {
-    if (state.selectedPath) copyText(buildFileUrl(state.selectedPath), "示例链接");
+    if (state.selectedPath) copyText(buildFileUrl(state.selectedPath), state.liveRepo ? "文件链接" : "示例链接");
   });
   $("#host-open-source").addEventListener("click", () => {
     if (state.selectedPath) window.open(buildFileUrl(state.selectedPath), "_blank", "noopener,noreferrer");
@@ -1078,6 +1366,91 @@
     }
   });
 
+  $("#auth-settings-button").addEventListener("click", () => {
+    $("#auth-dialog").showModal();
+    activeAuthProvider = "";
+    authFlowIds.GitHub += 1;
+    authFlowIds.GitLab += 1;
+    clearTimeout(authTimers.get("GitHub"));
+    clearTimeout(authTimers.get("GitLab"));
+    authTimers.clear();
+    void Promise.all([refreshAuthView("GitHub"), refreshAuthView("GitLab")]).catch((error) => showToast(error.message));
+  });
+  $("#close-auth").addEventListener("click", () => $("#auth-dialog").close());
+  document.querySelectorAll("[data-save-client]").forEach((button) => button.addEventListener("click", async () => {
+    const provider = button.dataset.saveClient;
+    try {
+      authFlowIds[provider] += 1;
+      clearTimeout(authTimers.get(provider));
+      authTimers.delete(provider);
+      await backgroundRequest("AUTH_CANCEL", { provider });
+      const result = await backgroundRequest("AUTH_CONFIGURE", { provider, clientId: $(`#${provider.toLowerCase()}-client-id`).value });
+      if (activeAuthProvider === provider) {
+        $("#auth-device").hidden = true;
+        activeAuthProvider = "";
+      }
+      const status = await backgroundRequest("AUTH_STATUS", { provider });
+      updateAuthView(provider, { ...status, clientId: result.clientId });
+      showToast(result.clientId ? `${provider} Client ID 已保存在本机` : `${provider} Client ID 已从本机清除`);
+    } catch (error) {
+      showToast(error.message);
+    }
+  }));
+  $("#auth-done").addEventListener("click", () => $("#auth-dialog").close());
+  $("#auth-dialog").addEventListener("click", (event) => {
+    if (event.target === $("#auth-dialog")) $("#auth-dialog").close();
+  });
+  document.querySelectorAll("[data-auth-provider]").forEach((button) => button.addEventListener("click", async () => {
+    const provider = button.dataset.authProvider;
+    if (activeAuthProvider && activeAuthProvider !== provider) {
+      const previous = activeAuthProvider;
+      authFlowIds[previous] += 1;
+      clearTimeout(authTimers.get(previous));
+      authTimers.delete(previous);
+      await backgroundRequest("AUTH_CANCEL", { provider: previous });
+      updateAuthView(previous, { authorized: Boolean(authStatuses[previous]?.authorized) });
+      $("#auth-device").hidden = true;
+      activeAuthProvider = "";
+    }
+    const flow = ++authFlowIds[provider];
+    clearTimeout(authTimers.get(provider));
+    authTimers.delete(provider);
+    try {
+      const pending = await backgroundRequest("AUTH_START", { provider });
+      if (flow !== authFlowIds[provider]) return;
+      activeAuthProvider = provider;
+      $("#auth-device").hidden = false;
+      $("#auth-device-message").textContent = `请在 ${provider} 授权页面确认访问，然后回到此处。`;
+      $("#auth-device-link").href = pending.verificationUrl;
+      $("#auth-device-code").textContent = pending.userCode;
+      await refreshAuthView(provider);
+    } catch (error) {
+      $(`#${provider.toLowerCase()}-auth-status`).textContent = error.message;
+    }
+  }));
+  document.querySelectorAll("[data-signout-provider]").forEach((button) => button.addEventListener("click", async () => {
+    const provider = button.dataset.signoutProvider;
+    authFlowIds[provider] += 1;
+    clearTimeout(authTimers.get(provider));
+    authTimers.delete(provider);
+    await backgroundRequest("AUTH_SIGN_OUT", { provider });
+    $("#auth-device").hidden = true;
+    updateAuthView(provider, { authorized: false });
+    showToast(`${provider} 本机令牌已移除；平台侧授权仍需在账号设置中撤销。`);
+    if (state.pageContext.status === "supported" && state.pageContext.provider === provider) void loadRepository();
+  }));
+  $("#auth-cancel").addEventListener("click", async () => {
+    const provider = activeAuthProvider;
+    if (provider) {
+      authFlowIds[provider] += 1;
+      clearTimeout(authTimers.get(provider));
+      authTimers.delete(provider);
+      await backgroundRequest("AUTH_CANCEL", { provider });
+      updateAuthView(provider, { authorized: Boolean(authStatuses[provider]?.authorized) });
+    }
+    $("#auth-device").hidden = true;
+    if (activeAuthProvider === provider) activeAuthProvider = "";
+  });
   $("#help-button").addEventListener("click", () => $("#help-dialog").showModal());
   $("#close-help").addEventListener("click", () => $("#help-dialog").close());
   $("#help-done").addEventListener("click", () => $("#help-dialog").close());
@@ -1089,6 +1462,171 @@
     fileSearch.select();
   });
 
+  $("#retry-repository").addEventListener("click", () => void loadRepository());
+
+  async function loadRepository() {
+    liveController?.abort();
+    const controller = liveController = new AbortController();
+    state.liveRepo = null;
+    state.liveStatus = "loading";
+    state.liveError = "";
+    closePopovers();
+    render();
+    try {
+      const auth = await backgroundRequest("AUTH_STATUS", { provider: state.pageContext.provider });
+      authStatuses[state.pageContext.provider] = auth;
+      const client = createRepositoryClient(state.pageContext, { fetch: platformFetch(state.pageContext), auth: { authenticated: auth.authorized } });
+      const repo = await client.getRepository({ signal: controller.signal });
+      const location = repo.empty ? { ref: repo.defaultRef || "", kind: "branch", path: "" } : await client.resolveLocation(repo, state.pageContext, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      state.liveClient = client;
+      state.liveRepo = { ...repo, refs: [], tree: [] };
+      state.repoId = repo.id;
+      state.view = "files";
+      state.query = "";
+      state.fileType = "all";
+      state.scope = "repo";
+      fileSearch.value = "";
+      $("#type-select").value = "all";
+      $("#scope-select").value = "repo";
+      state.refsNext = { branch: 1, tag: 1 };
+      state.refsStatus = "idle";
+      state.refsError = "";
+      await loadVersion(location.sha, location.kind, location.path, state.pageContext.view === "blob", repo.empty, location.ref);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      state.liveStatus = "error";
+      state.liveError = error.message;
+      render();
+    }
+  }
+
+  async function loadVersion(ref, kind, path = "", file = false, empty = false, label = ref) {
+    liveController?.abort();
+    const controller = liveController = new AbortController();
+    state.ref = label;
+    state.refKind = kind;
+    state.refSha = ref;
+    state.selectedPath = file ? path : "";
+    state.currentPath = "";
+    state.expanded.clear();
+    state.directories.clear();
+    state.paths = null;
+    state.pathsStatus = "idle";
+    state.pathsError = "";
+    state.refsStatus = "idle";
+    state.liveRepo.tree = [];
+    state.liveStatus = "loading";
+    state.liveError = "";
+    render();
+    try {
+      const tree = empty ? [] : await state.liveClient.listTree(ref, "", { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      state.liveRepo.tree = tree;
+      state.directories.set("", { status: "ready" });
+      state.liveStatus = "ready";
+      const parts = path.split("/").filter(Boolean);
+      if (file) parts.pop();
+      let parent = "";
+      for (const part of parts) {
+        parent = parent ? `${parent}/${part}` : part;
+        const entry = findEntry(parent);
+        if (entry?.type !== "folder") { showToast("新版本中没有原目录，已返回仓库根目录。"); state.currentPath = ""; break; }
+        state.expanded.add(parent);
+        state.currentPath = parent;
+        await loadDirectory(parent);
+        if (controller.signal.aborted) return;
+      }
+      if (file && findEntry(path)?.type !== "file") {
+        state.selectedPath = "";
+        showToast("当前版本中找不到这个文件；文件树已显示可用路径。");
+      }
+      if (state.query.trim() || state.fileType !== "all") void loadSearchPaths();
+      render();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      state.liveStatus = "error";
+      state.liveError = error.message;
+      render();
+    }
+  }
+
+  function findEntry(path, entries = currentRepo().tree) {
+    for (const entry of entries) {
+      if (entry.path === path) return entry;
+      if (entry.type === "folder" && path.startsWith(`${entry.path}/`)) return findEntry(path, entry.children || []);
+    }
+  }
+
+  async function loadDirectory(path) {
+    const entry = findEntry(path);
+    if (!entry || ["ready", "loading"].includes(state.directories.get(path)?.status)) return;
+    const controller = liveController;
+    state.directories.set(path, { status: "loading" });
+    render();
+    try {
+      const children = await state.liveClient.listTree(state.refSha, path, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      entry.children = children;
+      state.directories.set(path, { status: "ready" });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      state.directories.set(path, { status: "error", error: `${error.message} 点击重试。` });
+    }
+    render();
+  }
+
+  async function loadRefs() {
+    if (!state.liveRepo || state.refsStatus === "loading") return;
+    const type = state.refPickerType;
+    const page = state.refsNext[type];
+    if (!page) return;
+    const controller = liveController;
+    state.refsStatus = "loading";
+    state.refsError = "";
+    renderRefOptions();
+    try {
+      const result = await state.liveClient.listRefs(type, { page, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      state.liveRepo.refs.push(...result.items);
+      state.refsNext[type] = result.nextPage;
+      state.refsStatus = "ready";
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      state.refsStatus = "error";
+      state.refsError = `${error.message} 点击重试。`;
+    }
+    renderRefOptions();
+    if (type !== state.refPickerType) void loadRefs();
+  }
+
+  async function loadSearchPaths() {
+    if (!state.liveRepo || state.liveStatus !== "ready" || (!state.query.trim() && state.fileType === "all") || state.pathsStatus !== "idle") return;
+    const controller = liveController;
+    state.pathsStatus = "loading";
+    render();
+    try {
+      const paths = await state.liveClient.listPaths(state.refSha, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      state.paths = paths;
+      state.pathsStatus = "ready";
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      state.pathsStatus = "error";
+      state.pathsError = error.message;
+    }
+    render();
+  }
+
   renderRepoOptions();
   render();
+
+  if (globalThis.chrome?.runtime?.sendMessage) {
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message.type === "ACTIVE_REPOSITORY_CONTEXT") applyPageContext(message.context, message.updatedAt);
+    });
+    chrome.runtime.sendMessage({ type: "GET_ACTIVE_REPOSITORY_CONTEXT" })
+      .then((response) => applyPageContext(response.context, response.updatedAt))
+      .catch(() => applyPageContext({ status: "unsupported", reason: "unavailable" }));
+  }
 })();

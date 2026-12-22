@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#f4f6f8" />
     <title>枝径 · Git 仓库侧栏</title>
     <link rel="stylesheet" href="styles.css" />
-    <script src="app.js" defer></script>
+    <script src="app.js" type="module"></script>
   </head>
   <body>
     <svg class="icon-library" aria-hidden="true" focusable="false">
@@ -77,6 +77,13 @@
           <button class="icon-button help-button" id="help-button" type="button" aria-label="查看操作说明" title="操作说明"><svg class="ui-icon"><use href="#icon-help" /></svg></button>
         </header>
 
+        <section class="page-context" id="page-context" aria-live="polite" hidden>
+          <div class="page-context-heading"><span class="page-context-mark" id="page-context-mark" aria-hidden="true">·</span><span id="page-context-state">正在识别当前标签页…</span></div>
+          <strong id="page-context-repository"></strong>
+          <p id="page-context-detail"></p>
+          <button class="text-button" id="retry-repository" type="button" hidden>重新加载仓库</button>
+        </section>
+
         <section class="repo-section">
           <div class="repo-picker-wrap">
             <button class="repo-trigger" id="repo-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
@@ -117,6 +124,7 @@
             <label class="setting-control" for="theme-select"><span>外观</span><select id="theme-select"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
             <button class="setting-button" id="sort-button" type="button"><span>目录排序</span><strong id="sort-label">文件夹优先</strong></button>
             <button class="setting-button" id="density-button" type="button"><span>行距</span><strong id="density-label">舒适</strong></button>
+            <button class="setting-button" id="auth-settings-button" type="button"><span>平台账户</span><strong>管理授权</strong></button>
           </div>
         </section>
 
@@ -166,15 +174,23 @@
         </main>
 
         <footer class="panel-footer">
-          <span class="demo-status"><i></i>本地演示数据</span>
+          <span class="demo-status"><i></i><span id="repository-source">本地演示数据</span></span>
           <span class="footer-divider"></span>
-          <span>未连接 GitHub / GitLab</span>
+          <span id="connection-status">未连接 GitHub / GitLab</span>
           <button class="footer-shortcut" id="shortcut-button" type="button" title="聚焦搜索">⌘ K</button>
         </footer>
       </aside>
       </div>
     </div>
 
+    <dialog class="help-dialog auth-dialog" id="auth-dialog" aria-labelledby="auth-title">
+      <div class="help-head"><div><span class="help-kicker">仅保存在此浏览器</span><h2 id="auth-title">平台账户</h2></div><button class="icon-button" id="close-auth" type="button" aria-label="关闭平台账户"><svg class="ui-icon"><use href="#icon-close" /></svg></button></div>
+      <p class="auth-explainer">访问令牌存于此浏览器的扩展本地存储，不进入云同步、网页或日志；只有扩展的受信任页面和后台可访问。浏览器配置文件或设备遭入侵时仍可能被读取，扩展不提供额外加密。从扩展移除不会撤销平台侧授权。</p>
+      <section class="auth-provider" aria-labelledby="github-auth-title"><h3 id="github-auth-title">GitHub</h3><p>在个人账户的 Settings → Developer settings → GitHub Apps → New GitHub App 注册。启用 Device Flow；Contents 和 Metadata 选 Read-only，不添加写权限。设备授权不使用 Callback URL。</p><p><a href="https://github.com/settings/apps/new" target="_blank" rel="noopener noreferrer">创建 GitHub App</a> · <a href="https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app" target="_blank" rel="noopener noreferrer">注册说明</a></p><label class="auth-client-field" for="github-client-id">GitHub App Client ID（不是 App ID 或 Client Secret）</label><input class="auth-client-input" id="github-client-id" autocomplete="off" spellcheck="false" aria-describedby="github-client-help" /><p id="github-client-help">创建后在 App 的设置页复制 Client ID。Client ID 是公开标识；不要填写或保存 Client Secret。</p><button class="text-button auth-save-client" data-save-client="GitHub" type="button">保存 Client ID</button><p id="github-auth-status" role="status">检查授权状态…</p><button class="dialog-done auth-action" data-auth-provider="GitHub" type="button">使用 GitHub 登录</button><button class="text-button auth-signout" data-signout-provider="GitHub" type="button" hidden>从扩展移除 GitHub</button></section>
+      <section class="auth-provider" aria-labelledby="gitlab-auth-title"><h3 id="gitlab-auth-title">GitLab</h3><p>个人账户头像 → Edit profile → Access → Applications → Add new application。填名称和 HTTPS Redirect URI，勾选 read_api；若表单提供 Device authorization grant，启用它。设备流程不使用 Redirect URI。</p><p><a href="https://gitlab.com/-/profile/applications" target="_blank" rel="noopener noreferrer">GitLab 应用设置</a> · <a href="https://docs.gitlab.com/api/oauth2/#device-authorization-grant-flow" target="_blank" rel="noopener noreferrer">设备授权说明</a></p><label class="auth-client-field" for="gitlab-client-id">GitLab Application ID（不是 Secret）</label><input class="auth-client-input" id="gitlab-client-id" autocomplete="off" spellcheck="false" aria-describedby="gitlab-client-help" /><p id="gitlab-client-help">创建后复制 Application ID。只需此 ID；不要填写或保存 Client Secret。</p><button class="text-button auth-save-client" data-save-client="GitLab" type="button">保存 Client ID</button><p id="gitlab-auth-status" role="status">检查授权状态…</p><button class="dialog-done auth-action" data-auth-provider="GitLab" type="button">使用 GitLab 登录</button><button class="text-button auth-signout" data-signout-provider="GitLab" type="button" hidden>从扩展移除 GitLab</button></section>
+      <section class="auth-device" id="auth-device" hidden><p id="auth-device-message" role="status" aria-live="polite"></p><a id="auth-device-link" target="_blank" rel="noopener noreferrer">在平台输入授权码</a><strong id="auth-device-code"></strong><button class="text-button" id="auth-cancel" type="button">取消授权</button></section>
+      <button class="dialog-done" id="auth-done" type="button">完成</button>
+    </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <dialog class="help-dialog" id="help-dialog" aria-labelledby="help-title">
       <div class="help-head"><div><span class="help-kicker">快速上手</span><h2 id="help-title">在侧栏里浏览代码库</h2></div>          <button class="icon-button" id="close-help" type="button" aria-label="关闭说明"><svg class="ui-icon"><use href="#icon-close" /></svg></button></div>
@@ -184,7 +200,7 @@
         <li><kbd>Esc</kbd><span>关闭菜单或返回文件树</span></li>
         <li><span class="help-bullet">↵</span><span>选择文件后，内容会在主页面打开；星标可收藏</span></li>
       </ul>
-      <p>当前使用本地示例仓库；平台连接和登录尚未接入。</p>
+      <p>默认匿名浏览 GitHub 和 GitLab 公共仓库；在“平台账户”配置自己的应用 Client ID 并授权后，可读取账号有权访问的仓库。令牌保存在扩展本地，不同步也不进入 URL 或日志；独立网页仍为本地示例。</p>
       <button class="dialog-done" id="help-done" type="button">知道了</button>
     </dialog>
   </body>
