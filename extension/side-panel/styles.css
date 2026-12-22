@@ -570,12 +570,20 @@ body.sidebar-left .toast { right: auto; left: 425px; }
 .auth-provider h3 { margin: 0; font-size: 13px; }
 .auth-provider p, .auth-explainer, .auth-device { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .auth-provider p { margin: 5px 0 10px; }
-.auth-client-field { display: block; margin: 9px 0 5px; color: var(--muted); font-size: 10px; }
-.auth-client-input { box-sizing: border-box; width: 100%; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-.auth-save-client { margin: 5px 0 2px; }
 .auth-dialog { max-height: calc(100vh - 32px); overflow: auto; }
 .auth-action { height: 32px; margin-top: 3px; }
 .auth-signout { margin-left: 10px; }
+.instance-field { display: block; margin: 9px 0 5px; color: var(--muted); font-size: 13px; }
+.instance-input { box-sizing: border-box; width: 100%; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 12px; }
+.instance-add { min-height: 32px; margin-top: 9px; padding: 0 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--accent-strong); cursor: pointer; }
+.gitlab-instance-list { display: grid; gap: 8px; margin-top: 11px; }
+.gitlab-instance-row { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
+.gitlab-instance-details { min-width: 0; display: grid; gap: 4px; }
+.gitlab-instance-details strong { overflow-wrap: anywhere; color: var(--ink); font-size: 13px; }
+.gitlab-instance-details p, .gitlab-instance-details a, .instance-empty { margin: 0; color: var(--muted); font-size: 12px; }
+.gitlab-instance-details a { color: var(--accent); }
+.gitlab-instance-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; }
+.instance-remove { color: var(--error, #b43d37); }
 .auth-device { display: grid; gap: 8px; margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .auth-device strong { color: var(--ink); font: 650 20px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; }
 .auth-device a { color: var(--accent); }

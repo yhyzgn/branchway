@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDeviceAuthorization } from "../extension/shared/device-authorization.mjs";
+import { AUTH_VARIABLES } from "../extension/shared/platform-config.mjs";
 
 function memoryStorage(initial = {}) {
   const values = { ...initial };
@@ -24,6 +25,12 @@ const endpoints = {
 function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", ...headers } });
 }
+
+test("publisher app configuration enables device login for both providers", () => {
+  assert.ok(AUTH_VARIABLES.GitHub.oauthClientId);
+  assert.ok(AUTH_VARIABLES.GitLab.oauthClientId);
+  assert.deepEqual(AUTH_VARIABLES.GitLab.oauthScopes, ["read_api"]);
+});
 
 test("device authorization stores only extension-local token records and polls both providers", async () => {
   const storage = memoryStorage();
@@ -101,34 +108,132 @@ test("authorized API proxy adds the token without exposing it to the panel", asy
   await assert.rejects(auth.authorizedFetch("GitHub", "https://api.github.com/repos/acme/project", { method: "POST" }), /不允许/);
 });
 
-test("Client ID is trimmed, validated and clearable in local settings", async () => {
-  const storage = memoryStorage();
+test("bundled app IDs control authorization and obsolete local overrides are removed", async () => {
+  const storage = memoryStorage({
+    "branchway.oauth.GitHub.clientId": "old-app",
+    "branchway.oauth.GitHub": { accessToken: "x", refreshToken: "r", expiresAt: 0 },
+    "branchway.oauth.GitHub.pending": { deviceCode: "old" },
+  });
   const auth = createDeviceAuthorization({ storage, config, endpoints, fetch: async () => jsonResponse({}) });
-  assert.equal((await auth.status("GitHub")).clientId, "github-client");
-  assert.deepEqual(await auth.configure("GitHub", "  my-client_2  "), { clientId: "my-client_2" });
-  assert.equal((await auth.status("GitHub")).clientId, "my-client_2");
-  await assert.rejects(auth.configure("GitHub", "not a valid ID"), /格式无效/);
-  assert.equal((await auth.status("GitHub")).clientId, "my-client_2");
-  assert.deepEqual(await auth.configure("GitHub", "   "), { clientId: "" });
-  assert.equal((await auth.status("GitHub")).clientId, "github-client");
-  assert.deepEqual(storage.values, {});
+  assert.deepEqual(await auth.status("GitHub"), { authorized: false, configured: true, expiresAt: 0, pending: null });
+  assert.equal(storage.values["branchway.oauth.GitHub.clientId"], undefined);
+  assert.equal(storage.values["branchway.oauth.GitHub"], undefined);
+  assert.equal(storage.values["branchway.oauth.GitHub.pending"], undefined);
+  assert.equal((await auth.status("GitLab")).configured, true);
 });
 
-test("Client ID changes discard prior credentials and API calls refresh expiring tokens", async () => {
+test("migration preserves authorization when the old app ID matches the bundled ID", async () => {
+  const storage = memoryStorage({
+    "branchway.oauth.GitHub.clientId": "github-client",
+    "branchway.oauth.GitHub": { accessToken: "existing-token", expiresAt: 0 },
+  });
+  const auth = createDeviceAuthorization({ storage, config, endpoints });
+  assert.equal((await auth.status("GitHub")).authorized, true);
+  assert.equal(storage.values["branchway.oauth.GitHub.clientId"], undefined);
+  assert.equal(storage.values["branchway.oauth.GitHub"].accessToken, "existing-token");
+});
+
+test("API-first migration discards tokens from a different old app", async () => {
+  const storage = memoryStorage({
+    "branchway.oauth.GitHub.clientId": "old-app",
+    "branchway.oauth.GitHub": { accessToken: "old-token", expiresAt: 0 },
+  });
+  const auth = createDeviceAuthorization({ storage, config, endpoints, fetch: async (url, options) => {
+    assert.equal(options.headers.has("Authorization"), false);
+    return jsonResponse({ ok: true });
+  } });
+  await auth.authorizedFetch("GitHub", "https://api.github.com/repos/acme/project");
+  assert.equal(storage.values["branchway.oauth.GitHub"], undefined);
+});
+
+test("unconfigured app rejects login before issuing a network request", async () => {
+  const auth = createDeviceAuthorization({ storage: memoryStorage(), config: { ...config, GitLab: { oauthClientId: "" } }, endpoints,
+    fetch: async () => { assert.fail("An unconfigured app must not request authorization"); } });
+  assert.equal((await auth.status("GitLab")).configured, false);
+  await assert.rejects(auth.start("GitLab"), /尚未配置/);
+});
+
+test("bundled Client ID is used for refresh requests", async () => {
   const storage = memoryStorage({ "branchway.oauth.GitLab": { accessToken: "x", refreshToken: "r", expiresAt: Date.now() + 1000 } });
   let apiAuthorization;
   const auth = createDeviceAuthorization({ storage, config, endpoints, fetch: async (url, options) => {
-    if (url.endsWith("/token")) return jsonResponse({ access_token: "y", refresh_token: "z", expires_in: 3600 });
+    if (url.endsWith("/token")) {
+      assert.equal(options.body.get("client_id"), "gitlab-client");
+      return jsonResponse({ access_token: "y", refresh_token: "z", expires_in: 3600 });
+    }
     apiAuthorization = options.headers.get("Authorization");
     return jsonResponse({ ok: true });
   } });
-  await auth.configure("GitLab", "new-client");
-  assert.equal((await auth.status("GitLab")).authorized, false);
-  await storage.set({ "branchway.oauth.GitLab": { accessToken: "x", refreshToken: "r", expiresAt: Date.now() + 1000 } });
+  assert.equal((await auth.status("GitLab")).authorized, true);
   await auth.authorizedFetch("GitLab", "https://gitlab.com/api/v4/projects/acme%2Frepo");
   assert.equal(apiAuthorization, "Bearer y");
   assert.equal(storage.values["branchway.oauth.GitLab"].refreshToken, "z");
 });
+
+test("self-managed GitLab uses the configured host app and isolated token key", async () => {
+  const storage = memoryStorage({
+    "branchway.gitlab.instances": [{ origin: "https://gitlab.company.test", clientId: "instance-client" }],
+  });
+  const calls = [];
+  let now = 1000;
+  const auth = createDeviceAuthorization({ storage, config, endpoints, now: () => now, fetch: async (url, options) => {
+    calls.push({ url, options });
+    if (url === "https://gitlab.company.test/oauth/authorize_device") {
+      return jsonResponse({ device_code: "instance-device", user_code: "ABCD-1234", verification_uri: "https://gitlab.company.test/oauth/device", expires_in: 900, interval: 5 });
+    }
+    if (url === "https://gitlab.company.test/oauth/token") return jsonResponse({ access_token: "instance-token", expires_in: 3600 });
+    return jsonResponse({ ok: true });
+  } });
+  const started = await auth.start("GitLab", "gitlab.company.test");
+  assert.equal(started.verificationUrl, "https://gitlab.company.test/oauth/device");
+  assert.equal(calls[0].options.body.get("client_id"), "instance-client");
+  const status = await auth.status("GitLab", "gitlab.company.test");
+  assert.equal(status.configured, true);
+  now += 5000;
+  await auth.poll("GitLab", "gitlab.company.test");
+  assert.equal(storage.values["branchway.oauth.GitLab.gitlab.company.test"].accessToken, "instance-token");
+  await assert.rejects(auth.status("GitLab", "other.company.test"), /尚未添加/);
+  await assert.rejects(auth.authorizedFetch("GitLab", "https://gitlab.company.test/api/v4/projects/acme%2Frepo", {}, "other.company.test"), /不允许/);
+  await assert.rejects(auth.authorizedFetch("GitLab", "https://gitlab.company.test/api/v4/projects/acme%2Frepo"), /不允许/);
+  await auth.authorizedFetch("GitLab", "https://gitlab.company.test/api/v4/projects/acme%2Frepo", {}, "gitlab.company.test");
+  assert.equal(calls.at(-1).options.headers.get("Authorization"), "Bearer instance-token");
+  await auth.authorizedFetch("GitLab", "https://gitlab.com/api/v4/projects/acme%2Frepo");
+  assert.equal(calls.at(-1).options.headers.has("Authorization"), false);
+  await auth.signOut("GitLab", "gitlab.company.test");
+  assert.equal((await auth.status("GitLab", "gitlab.company.test")).authorized, false);
+});
+
+test("self-managed GitLab rejects an unregistered host before network access", async () => {
+  const auth = createDeviceAuthorization({ storage: memoryStorage(), config, endpoints, fetch: async () => assert.fail("unregistered host must not request") });
+  await assert.rejects(auth.start("GitLab", "gitlab.company.test"), /尚未添加/);
+});
+
+test("removing authorization while a token response is in flight cannot restore it", async () => {
+  for (const operation of ["start", "poll", "refresh"]) {
+    const host = "gitlab.company.test";
+    const key = `branchway.oauth.GitLab.${host}`;
+    const storage = memoryStorage({
+      "branchway.gitlab.instances": [{ origin: `https://${host}`, clientId: "instance-client" }],
+      [key]: { accessToken: "old-fixture-token", refreshToken: "fixture-refresh", expiresAt: 2000 },
+      [`${key}.pending`]: { deviceCode: "fixture-device", nextPollAt: 0, expiresAt: 90000 },
+    });
+    let release;
+    let entered;
+    const waiting = new Promise((resolve) => { entered = resolve; });
+    const auth = createDeviceAuthorization({ storage, config, endpoints, now: () => 1000, fetch: async () => {
+      entered();
+      return new Promise((resolve) => { release = resolve; });
+    } });
+    const request = operation === "refresh" ? auth.authorizedFetch("GitLab", `https://${host}/api/v4/projects`, {}, host) : auth[operation]("GitLab", host);
+    await waiting;
+    await auth.signOut("GitLab", host);
+    release(jsonResponse(operation === "start" ? { device_code: "late-device", user_code: "LATE", interval: 5, expires_in: 900 } : { access_token: "late-fixture-token", expires_in: 3600 }));
+    await assert.rejects(request, /取消或变更/);
+    assert.equal(storage.values[key], undefined);
+    assert.equal(storage.values[`${key}.pending`], undefined);
+  }
+});
+
 test("sign out removes token and unfinished device authorization", async () => {
   const storage = memoryStorage({
     "branchway.oauth.GitLab": { accessToken: "x" },

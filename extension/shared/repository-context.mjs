@@ -48,7 +48,7 @@ function repositoryContext(provider, host, repositoryPath, route) {
  * Branch names containing `/` are ambiguous in platform file URLs and are not
  * guessed here; the first path segment after tree/blob is the displayed ref.
  */
-export function parseRepositoryContext(rawUrl) {
+export function parseRepositoryContext(rawUrl, { gitlabHosts = [] } = {}) {
   if (typeof rawUrl !== "string" || !rawUrl) return unsupported("no-url");
 
   let url;
@@ -59,8 +59,11 @@ export function parseRepositoryContext(rawUrl) {
   }
 
   if (url.protocol !== "https:") return unsupported("unsupported-protocol");
+  if (url.username || url.password) return unsupported("invalid-url");
 
-  const provider = supportedHosts.get(url.hostname.toLowerCase());
+  const hostname = url.hostname.toLowerCase();
+  const host = url.host.toLowerCase();
+  const provider = supportedHosts.get(hostname) || (gitlabHosts.some((knownHost) => String(knownHost).toLowerCase() === host) ? "GitLab" : null);
   if (!provider) return unsupported("unsupported-host");
 
   const segments = decodePathSegments(url.pathname, provider);
@@ -70,16 +73,18 @@ export function parseRepositoryContext(rawUrl) {
     if (segments.length < 2 || reservedRootPaths.get(provider).has(segments[0].toLowerCase())) return unsupported("not-a-repository");
     const [owner, repository, ...route] = segments;
     if (!owner || !repository) return unsupported("not-a-repository");
-    return repositoryContext(provider, url.hostname, `${owner}/${repository.replace(/\.git$/i, "")}`, route);
+    if (url.port) return unsupported("unsupported-host");
+    return repositoryContext(provider, url.host, `${owner}/${repository.replace(/\.git$/i, "")}`, route);
   }
 
+  if (hostname === "gitlab.com" && url.port) return unsupported("unsupported-host");
   const separator = segments.indexOf("-");
   if (separator >= 0) {
     if (separator < 2 || separator === segments.length - 1) return unsupported("not-a-repository");
     const repositoryPath = segments.slice(0, separator).join("/");
-    return repositoryContext(provider, url.hostname, repositoryPath, segments.slice(separator + 1));
+    return repositoryContext(provider, url.host, repositoryPath, segments.slice(separator + 1));
   }
 
   if (segments.length < 2 || reservedRootPaths.get(provider).has(segments[0].toLowerCase())) return unsupported("not-a-repository");
-  return repositoryContext(provider, url.hostname, segments.join("/"), []);
+  return repositoryContext(provider, url.host, segments.join("/"), []);
 }

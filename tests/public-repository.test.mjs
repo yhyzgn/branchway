@@ -44,6 +44,28 @@ test("rejects private/internal metadata and unsupported hosts", async () => {
   assert.throws(() => createRepositoryClient({ ...github, host: "evil.test" }), /无效/);
 });
 
+test("self-managed GitLab preserves origin, nested namespace, ref and download bytes", async () => {
+  const host = "gitlab.company.test:8443";
+  const context = { ...gitlab, host };
+  const base = `https://${host}/api/v4/projects/group%2Fsubgroup%2Fproject`;
+  const bytes = Uint8Array.of(0, 128, 255);
+  const network = mock({
+    [base]: { visibility: "private", default_branch: "main" },
+    [`${base}/repository/tree?per_page=100&page=1&ref=main`]: [{ name: "readme.txt", path: "readme.txt", type: "blob", id: "abc" }],
+    [`${base}/repository/files/readme.txt/raw?ref=feature%2Fa`]: new Response(bytes),
+  });
+  const client = createRepositoryClient(context, { ...network, auth: { authenticated: true } });
+  assert.equal((await client.getRepository()).id, `${host}/${gitlab.repositoryPath}`);
+  assert.equal((await client.listTree("main"))[0].path, "readme.txt");
+  assert.equal(client.buildFileUrl("feature/a", "readme.txt"), `https://${host}/group/subgroup/project/-/blob/feature%2Fa/readme.txt`);
+  assert.equal(client.buildRawUrl("feature/a", "readme.txt"), `https://${host}/group/subgroup/project/-/raw/feature%2Fa/readme.txt`);
+  assert.deepEqual(new Uint8Array(await (await client.downloadFile("feature/a", "readme.txt")).arrayBuffer()), bytes);
+  assert.equal(network.calls[0].options.headers.Authorization, undefined);
+  for (const host of ["user@gitlab.company.test", "gitlab.company.test/path", "gitlab.company.test?query", "gitlab.company.test#fragment"]) {
+    assert.throws(() => createRepositoryClient({ ...gitlab, host }), /无效/);
+  }
+});
+
 test("empty metadata and GitHub zero size are not conflated", async () => {
   const empty = createRepositoryClient(github, mock({ [gh]: { private: false, default_branch: null } }));
   assert.equal((await empty.getRepository()).empty, true);

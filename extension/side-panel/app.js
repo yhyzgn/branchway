@@ -1,6 +1,7 @@
 import { createRepositoryClient } from "../platforms/public-repository.mjs";
 import { AUTH_VARIABLES } from "../shared/platform-config.mjs";
 import { parseRepositoryContext } from "../shared/repository-context.mjs";
+import { normalizeGitLabApplicationId, normalizeGitLabInstance, permissionPatternForGitLab } from "../shared/gitlab-instances.mjs";
 
 (() => {
   const file = (path) => ({ type: "file", path, name: path.split("/").at(-1) });
@@ -270,9 +271,11 @@ import { parseRepositoryContext } from "../shared/repository-context.mjs";
   let toastTimer;
   let liveController;
   const authTimers = new Map();
-  const authFlowIds = { GitHub: 0, GitLab: 0 };
-  let activeAuthProvider = "";
-  const authStatuses = { GitHub: { authorized: false }, GitLab: { authorized: false } };
+  const authFlowIds = new Map();
+  let activeAuth = null;
+  let gitlabInstances = [];
+  const authStatuses = new Map();
+  const authKey = (provider, host = "") => `${provider}:${host || (provider === "GitLab" ? "gitlab.com" : "github.com")}`;
   let contextKey = "";
   let searchTimer;
 
@@ -776,7 +779,7 @@ import { parseRepositoryContext } from "../shared/repository-context.mjs";
       $("#page-context-state").textContent = context.reason === "unavailable" ? "无法读取当前标签页" : "当前页面不是受支持的仓库页面";
       repository.textContent = "";
       detail.textContent = context.reason === "unsupported-host"
-        ? "当前支持 github.com 和 gitlab.com；自建 Git 服务尚未接入。"
+        ? "支持 github.com、gitlab.com；自建 GitLab 请先在顶部“平台账户”中添加并允许主机访问。"
         : "打开 GitHub 或 GitLab 仓库页面后，这里会显示仓库和路径。";
       return;
     }
@@ -872,7 +875,7 @@ import { parseRepositoryContext } from "../shared/repository-context.mjs";
       if (state.liveStatus !== "ready") { showToast("请等待当前版本加载完成。"); return; }
       try {
         const tab = await chrome.tabs.get(state.pageContext.tabId);
-        const context = parseRepositoryContext(tab.url || tab.pendingUrl);
+        const context = parseRepositoryContext(tab.url || tab.pendingUrl, { gitlabHosts: gitlabInstances.map((instance) => instance.host) });
         if (context.host !== state.pageContext.host || context.repositoryPath !== state.pageContext.repositoryPath) {
           showToast("仓库页面已变化，请在当前仓库重新选择文件。");
           return;
@@ -1038,6 +1041,7 @@ import { parseRepositoryContext } from "../shared/repository-context.mjs";
       options.signal?.throwIfAborted();
       const result = await backgroundRequest("PLATFORM_FETCH", {
         provider: context.provider,
+        host: context.host,
         url: String(url),
         init: { method: options.method || "GET", headers: [...new Headers(options.headers || {})] },
       });
@@ -1047,65 +1051,133 @@ import { parseRepositoryContext } from "../shared/repository-context.mjs";
     };
   }
 
-  function updateAuthView(provider, status) {
-    authStatuses[provider] = status;
-    const authorized = status.authorized;
-    const clientField = $(`#${provider.toLowerCase()}-client-id`);
-    if (typeof status.clientId === "string") clientField.value = status.clientId;
-    const configured = Boolean(status.clientId || AUTH_VARIABLES[provider]?.oauthClientId);
-    $(`#${provider.toLowerCase()}-auth-status`).textContent = authorized ? "已连接；令牌保存在此浏览器。" : status.pending ? "等待你在平台完成授权…" : configured ? "未连接" : "尚未配置平台应用 Client ID。";
-    $(`[data-auth-provider="${provider}"]`).textContent = authorized ? `重新登录 ${provider}` : `使用 ${provider} 登录`;
-    $(`[data-auth-provider="${provider}"]`).disabled = !configured;
-    $(`[data-signout-provider="${provider}"]`).hidden = !authorized;
+  function updateAuthView(provider, status, host = "") {
+    const key = authKey(provider, host);
+    status = { ...authStatuses.get(key), ...status };
+    authStatuses.set(key, status);
+    const row = host && provider === "GitLab" ? [...document.querySelectorAll(".gitlab-instance-row")].find((item) => item.dataset.instanceHost === host) : null;
+    const statusElement = row?.querySelector("[data-instance-status]") || $(`#${provider.toLowerCase()}-auth-status`);
+    const loginButton = row?.querySelector("[data-auth-provider]") || document.querySelector(`[data-auth-provider="${provider}"]:not([data-auth-host])`);
+    const signOutButton = row?.querySelector("[data-signout-provider]") || document.querySelector(`[data-signout-provider="${provider}"]:not([data-auth-host])`);
+    const authorized = Boolean(status.authorized);
+    const configured = Boolean(status.configured);
+    if (statusElement) statusElement.textContent = authorized ? "已连接；令牌保存在此浏览器。" : status.pending ? "等待你在平台完成授权…" : configured ? "未连接" : "登录应用尚未配置；公共仓库仍可匿名浏览。";
+    if (loginButton) {
+      loginButton.textContent = authorized ? `重新登录 ${host || provider}` : `使用 ${host || provider} 登录`;
+      loginButton.disabled = !configured;
+    }
+    if (signOutButton) signOutButton.hidden = !authorized;
   }
 
-  async function refreshAuthView(provider) {
-    const status = await backgroundRequest("AUTH_STATUS", { provider });
-    updateAuthView(provider, status);
+  function nextAuthFlow(key) {
+    const flow = (authFlowIds.get(key) || 0) + 1;
+    authFlowIds.set(key, flow);
+    return flow;
+  }
+
+  function renderGitLabInstances() {
+    const list = $("#gitlab-instance-list");
+    list.replaceChildren();
+    if (!gitlabInstances.length) {
+      const empty = document.createElement("p");
+      empty.className = "instance-empty";
+      empty.textContent = "尚未添加自建 GitLab。";
+      list.append(empty);
+      return;
+    }
+    for (const instance of gitlabInstances) {
+      const row = document.createElement("div");
+      row.className = "gitlab-instance-row";
+      row.dataset.instanceHost = instance.host;
+      const details = document.createElement("div");
+      details.className = "gitlab-instance-details";
+      const host = document.createElement("strong");
+      host.textContent = instance.host;
+      const status = document.createElement("p");
+      status.dataset.instanceStatus = "";
+      status.setAttribute("role", "status");
+      const appLink = document.createElement("a");
+      appLink.href = `${instance.origin}/-/profile/applications`;
+      appLink.target = "_blank";
+      appLink.rel = "noopener noreferrer";
+      appLink.textContent = "OAuth 应用设置";
+      details.append(host, status, appLink);
+      const actions = document.createElement("div");
+      actions.className = "gitlab-instance-actions";
+      const login = document.createElement("button");
+      login.className = "text-button";
+      login.type = "button";
+      login.dataset.authProvider = "GitLab";
+      login.dataset.authHost = instance.host;
+      const signOut = document.createElement("button");
+      signOut.className = "text-button auth-signout";
+      signOut.type = "button";
+      signOut.dataset.signoutProvider = "GitLab";
+      signOut.dataset.authHost = instance.host;
+      signOut.textContent = "移除本机授权";
+      signOut.hidden = true;
+      const remove = document.createElement("button");
+      remove.className = "text-button instance-remove";
+      remove.type = "button";
+      remove.dataset.removeGitlabHost = instance.host;
+      remove.textContent = "移除实例";
+      actions.append(login, signOut, remove);
+      row.append(details, actions);
+      list.append(row);
+      updateAuthView("GitLab", authStatuses.get(authKey("GitLab", instance.host)) || { configured: true }, instance.host);
+    }
+  }
+
+  async function refreshAuthView(provider, host = "") {
+    const status = await backgroundRequest("AUTH_STATUS", { provider, host });
+    updateAuthView(provider, status, host);
     if (status.pending) {
-      activeAuthProvider = provider;
+      const key = authKey(provider, host);
+      activeAuth = { provider, host, key };
       $("#auth-device").hidden = false;
-      $("#auth-device-message").textContent = `等待你在 ${provider} 页面确认授权…`;
+      $("#auth-device-message").textContent = `等待你在 ${host || provider} 页面确认授权…`;
       $("#auth-device-link").href = status.pending.verificationUrl;
       $("#auth-device-code").textContent = status.pending.userCode;
-      if (!authTimers.has(provider)) scheduleAuthorizationPoll(provider, status.pending.interval, status.pending.expiresAt);
+      if (!authTimers.has(key)) scheduleAuthorizationPoll(provider, host, status.pending.interval, status.pending.expiresAt);
     }
     return status;
   }
 
-  function scheduleAuthorizationPoll(provider, interval, expiresAt) {
-    clearTimeout(authTimers.get(provider));
-    authTimers.set(provider, setTimeout(() => void pollAuthorization(provider, interval, expiresAt), interval * 1000));
+  function scheduleAuthorizationPoll(provider, host, interval, expiresAt) {
+    const key = authKey(provider, host);
+    clearTimeout(authTimers.get(key));
+    authTimers.set(key, setTimeout(() => void pollAuthorization(provider, host, interval, expiresAt), interval * 1000));
   }
 
-  async function pollAuthorization(provider, interval, expiresAt) {
-    authTimers.delete(provider);
-    const flow = authFlowIds[provider];
+  async function pollAuthorization(provider, host, interval, expiresAt) {
+    const key = authKey(provider, host);
+    authTimers.delete(key);
+    const flow = authFlowIds.get(key);
     if (Date.now() >= expiresAt) {
-      await backgroundRequest("AUTH_CANCEL", { provider });
-      updateAuthView(provider, { authorized: false });
-      activeAuthProvider = "";
+      await backgroundRequest("AUTH_CANCEL", { provider, host });
+      updateAuthView(provider, { authorized: false, pending: null }, host);
+      if (activeAuth?.key === key) activeAuth = null;
       $("#auth-device-message").textContent = "授权码已过期，请重新登录。";
       return;
     }
     try {
-      const result = await backgroundRequest("AUTH_POLL", { provider });
-      if (flow !== authFlowIds[provider]) return;
+      const result = await backgroundRequest("AUTH_POLL", { provider, host });
+      if (flow !== authFlowIds.get(key)) return;
       if (result.pending) {
         const nextInterval = result.interval || interval;
-        $("#auth-device-message").textContent = `等待你在 ${provider} 页面确认授权…`;
-        scheduleAuthorizationPoll(provider, nextInterval, expiresAt);
+        $("#auth-device-message").textContent = `等待你在 ${host || provider} 页面确认授权…`;
+        scheduleAuthorizationPoll(provider, host, nextInterval, expiresAt);
         return;
       }
       $("#auth-device").hidden = true;
-      activeAuthProvider = "";
-      await refreshAuthView(provider);
-      showToast(`${provider} 已连接`);
-      if (state.pageContext.status === "supported" && state.pageContext.provider === provider) void loadRepository();
+      if (activeAuth?.key === key) activeAuth = null;
+      await refreshAuthView(provider, host);
+      showToast(`${host || provider} 已连接`);
+      if (state.pageContext.status === "supported" && authKey(state.pageContext.provider, state.pageContext.host) === key) void loadRepository();
     } catch (error) {
-      if (flow !== authFlowIds[provider]) return;
+      if (flow !== authFlowIds.get(key)) return;
       $("#auth-device-message").textContent = error.message;
-      updateAuthView(provider, { authorized: Boolean(authStatuses[provider]?.authorized) });
+      updateAuthView(provider, { authorized: Boolean(authStatuses.get(key)?.authorized) }, host);
     }
   }
 
@@ -1366,90 +1438,160 @@ import { parseRepositoryContext } from "../shared/repository-context.mjs";
     }
   });
 
-  $("#auth-settings-button").addEventListener("click", () => {
+  $("#auth-settings-button").addEventListener("click", async () => {
     $("#auth-dialog").showModal();
-    activeAuthProvider = "";
-    authFlowIds.GitHub += 1;
-    authFlowIds.GitLab += 1;
-    clearTimeout(authTimers.get("GitHub"));
-    clearTimeout(authTimers.get("GitLab"));
+    activeAuth = null;
+    for (const [key, timer] of authTimers) {
+      clearTimeout(timer);
+      nextAuthFlow(key);
+    }
     authTimers.clear();
-    void Promise.all([refreshAuthView("GitHub"), refreshAuthView("GitLab")]).catch((error) => showToast(error.message));
-  });
-  $("#close-auth").addEventListener("click", () => $("#auth-dialog").close());
-  document.querySelectorAll("[data-save-client]").forEach((button) => button.addEventListener("click", async () => {
-    const provider = button.dataset.saveClient;
+    updateAuthView("GitHub", { configured: Boolean(AUTH_VARIABLES.GitHub.oauthClientId) });
+    updateAuthView("GitLab", { configured: Boolean(AUTH_VARIABLES.GitLab.oauthClientId) });
+    renderGitLabInstances();
+    if (!globalThis.chrome?.runtime?.sendMessage) return;
     try {
-      authFlowIds[provider] += 1;
-      clearTimeout(authTimers.get(provider));
-      authTimers.delete(provider);
-      await backgroundRequest("AUTH_CANCEL", { provider });
-      const result = await backgroundRequest("AUTH_CONFIGURE", { provider, clientId: $(`#${provider.toLowerCase()}-client-id`).value });
-      if (activeAuthProvider === provider) {
-        $("#auth-device").hidden = true;
-        activeAuthProvider = "";
-      }
-      const status = await backgroundRequest("AUTH_STATUS", { provider });
-      updateAuthView(provider, { ...status, clientId: result.clientId });
-      showToast(result.clientId ? `${provider} Client ID 已保存在本机` : `${provider} Client ID 已从本机清除`);
+      const result = await backgroundRequest("GITLAB_INSTANCE_LIST");
+      gitlabInstances = result.instances;
+      renderGitLabInstances();
+      await Promise.all([
+        refreshAuthView("GitHub"),
+        refreshAuthView("GitLab"),
+        ...gitlabInstances.map((instance) => refreshAuthView("GitLab", instance.host)),
+      ]);
     } catch (error) {
       showToast(error.message);
     }
-  }));
-  $("#auth-done").addEventListener("click", () => $("#auth-dialog").close());
-  $("#auth-dialog").addEventListener("click", (event) => {
-    if (event.target === $("#auth-dialog")) $("#auth-dialog").close();
   });
-  document.querySelectorAll("[data-auth-provider]").forEach((button) => button.addEventListener("click", async () => {
-    const provider = button.dataset.authProvider;
-    if (activeAuthProvider && activeAuthProvider !== provider) {
-      const previous = activeAuthProvider;
-      authFlowIds[previous] += 1;
-      clearTimeout(authTimers.get(previous));
-      authTimers.delete(previous);
-      await backgroundRequest("AUTH_CANCEL", { provider: previous });
-      updateAuthView(previous, { authorized: Boolean(authStatuses[previous]?.authorized) });
-      $("#auth-device").hidden = true;
-      activeAuthProvider = "";
-    }
-    const flow = ++authFlowIds[provider];
-    clearTimeout(authTimers.get(provider));
-    authTimers.delete(provider);
+  $("#close-auth").addEventListener("click", () => $("#auth-dialog").close());
+  $("#auth-done").addEventListener("click", () => $("#auth-dialog").close());
+  $("#auth-dialog").addEventListener("click", async (event) => {
     try {
-      const pending = await backgroundRequest("AUTH_START", { provider });
-      if (flow !== authFlowIds[provider]) return;
-      activeAuthProvider = provider;
-      $("#auth-device").hidden = false;
-      $("#auth-device-message").textContent = `请在 ${provider} 授权页面确认访问，然后回到此处。`;
-      $("#auth-device-link").href = pending.verificationUrl;
-      $("#auth-device-code").textContent = pending.userCode;
-      await refreshAuthView(provider);
+    if (event.target === $("#auth-dialog")) {
+      $("#auth-dialog").close();
+      return;
+    }
+    const login = event.target.closest("[data-auth-provider]");
+    if (login) {
+      const provider = login.dataset.authProvider;
+      const host = login.dataset.authHost || "";
+      const key = authKey(provider, host);
+      if (activeAuth && activeAuth.key !== key) {
+        const previous = activeAuth;
+        nextAuthFlow(previous.key);
+        clearTimeout(authTimers.get(previous.key));
+        authTimers.delete(previous.key);
+        await backgroundRequest("AUTH_CANCEL", { provider: previous.provider, host: previous.host });
+        updateAuthView(previous.provider, { authorized: Boolean(authStatuses.get(previous.key)?.authorized), pending: null }, previous.host);
+        $("#auth-device").hidden = true;
+        activeAuth = null;
+      }
+      const flow = nextAuthFlow(key);
+      clearTimeout(authTimers.get(key));
+      authTimers.delete(key);
+      try {
+        const pending = await backgroundRequest("AUTH_START", { provider, host });
+        if (flow !== authFlowIds.get(key)) return;
+        activeAuth = { provider, host, key };
+        $("#auth-device").hidden = false;
+        $("#auth-device-message").textContent = `请在 ${host || provider} 授权页面确认访问，然后回到此处。`;
+        $("#auth-device-link").href = pending.verificationUrl;
+        $("#auth-device-code").textContent = pending.userCode;
+        await refreshAuthView(provider, host);
+      } catch (error) {
+        updateAuthView(provider, { configured: true }, host);
+        const row = host ? [...document.querySelectorAll(".gitlab-instance-row")].find((item) => item.dataset.instanceHost === host) : null;
+        (row?.querySelector("[data-instance-status]") || $(`#${provider.toLowerCase()}-auth-status`)).textContent = error.message;
+      }
+      return;
+    }
+    const signOut = event.target.closest("[data-signout-provider]");
+    if (signOut) {
+      const provider = signOut.dataset.signoutProvider;
+      const host = signOut.dataset.authHost || "";
+      const key = authKey(provider, host);
+      nextAuthFlow(key);
+      clearTimeout(authTimers.get(key));
+      authTimers.delete(key);
+      await backgroundRequest("AUTH_SIGN_OUT", { provider, host });
+      if (activeAuth?.key === key) {
+        activeAuth = null;
+        $("#auth-device").hidden = true;
+      }
+      updateAuthView(provider, { authorized: false, pending: null }, host);
+      showToast(`${host || provider} 本机令牌已移除；平台侧授权仍需在账号设置中撤销。`);
+      if (state.pageContext.status === "supported" && authKey(state.pageContext.provider, state.pageContext.host) === key) void loadRepository();
+      return;
+    }
+    const remove = event.target.closest("[data-remove-gitlab-host]");
+    if (remove) {
+      const host = remove.dataset.removeGitlabHost;
+      const key = authKey("GitLab", host);
+      try {
+        nextAuthFlow(key);
+        clearTimeout(authTimers.get(key));
+        authTimers.delete(key);
+        const instance = gitlabInstances.find((item) => item.host === host);
+        const result = await backgroundRequest("GITLAB_INSTANCE_REMOVE", { origin: instance.origin });
+        gitlabInstances = result.instances;
+        authStatuses.delete(key);
+        renderGitLabInstances();
+        if (activeAuth?.key === key) {
+          activeAuth = null;
+          $("#auth-device").hidden = true;
+        }
+        showToast(`${host} 已从本机移除；平台侧授权仍需在 GitLab 账号中撤销。`);
+        if (state.pageContext.status === "supported" && state.pageContext.provider === "GitLab" && state.pageContext.host === host) {
+          const current = await backgroundRequest("GET_ACTIVE_REPOSITORY_CONTEXT");
+          applyPageContext(current.context, current.updatedAt);
+        }
+      } catch (error) {
+        showToast(error.message);
+      }
+    }
     } catch (error) {
-      $(`#${provider.toLowerCase()}-auth-status`).textContent = error.message;
+      showToast(error.message);
     }
-  }));
-  document.querySelectorAll("[data-signout-provider]").forEach((button) => button.addEventListener("click", async () => {
-    const provider = button.dataset.signoutProvider;
-    authFlowIds[provider] += 1;
-    clearTimeout(authTimers.get(provider));
-    authTimers.delete(provider);
-    await backgroundRequest("AUTH_SIGN_OUT", { provider });
-    $("#auth-device").hidden = true;
-    updateAuthView(provider, { authorized: false });
-    showToast(`${provider} 本机令牌已移除；平台侧授权仍需在账号设置中撤销。`);
-    if (state.pageContext.status === "supported" && state.pageContext.provider === provider) void loadRepository();
-  }));
+  });
+  $("#gitlab-instance-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("#gitlab-instance-add");
+    const status = $("#gitlab-instance-form-status");
+    try {
+      const instance = normalizeGitLabInstance($("#gitlab-instance-url").value);
+      const clientId = normalizeGitLabApplicationId($("#gitlab-instance-client-id").value);
+      if (!globalThis.chrome?.permissions?.request) throw new Error("添加自建 GitLab 需要在浏览器扩展侧栏中操作。");
+      button.disabled = true;
+      status.textContent = `请允许枝径访问 ${instance.hostname}；只会请求此主机权限。`;
+      const granted = await chrome.permissions.request({ origins: [permissionPatternForGitLab(instance)] });
+      if (!granted) throw new Error("浏览器未授予此 GitLab 主机权限；实例尚未添加。");
+      const result = await backgroundRequest("GITLAB_INSTANCE_SAVE", { url: instance.origin, clientId });
+      gitlabInstances = result.instances;
+      $("#gitlab-instance-url").value = "";
+      $("#gitlab-instance-client-id").value = "";
+      status.textContent = "";
+      renderGitLabInstances();
+      await refreshAuthView("GitLab", instance.host);
+      showToast(`${instance.host} 已添加；可以使用该实例登录。`);
+      const current = await backgroundRequest("GET_ACTIVE_REPOSITORY_CONTEXT");
+      applyPageContext(current.context, current.updatedAt);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
   $("#auth-cancel").addEventListener("click", async () => {
-    const provider = activeAuthProvider;
-    if (provider) {
-      authFlowIds[provider] += 1;
-      clearTimeout(authTimers.get(provider));
-      authTimers.delete(provider);
-      await backgroundRequest("AUTH_CANCEL", { provider });
-      updateAuthView(provider, { authorized: Boolean(authStatuses[provider]?.authorized) });
+    const active = activeAuth;
+    if (active) {
+      nextAuthFlow(active.key);
+      clearTimeout(authTimers.get(active.key));
+      authTimers.delete(active.key);
+      await backgroundRequest("AUTH_CANCEL", { provider: active.provider, host: active.host });
+      updateAuthView(active.provider, { authorized: Boolean(authStatuses.get(active.key)?.authorized), pending: null }, active.host);
     }
     $("#auth-device").hidden = true;
-    if (activeAuthProvider === provider) activeAuthProvider = "";
+    if (activeAuth?.key === active?.key) activeAuth = null;
   });
   $("#help-button").addEventListener("click", () => $("#help-dialog").showModal());
   $("#close-help").addEventListener("click", () => $("#help-dialog").close());
@@ -1473,8 +1615,8 @@ import { parseRepositoryContext } from "../shared/repository-context.mjs";
     closePopovers();
     render();
     try {
-      const auth = await backgroundRequest("AUTH_STATUS", { provider: state.pageContext.provider });
-      authStatuses[state.pageContext.provider] = auth;
+      const auth = await backgroundRequest("AUTH_STATUS", { provider: state.pageContext.provider, host: state.pageContext.host });
+      authStatuses.set(authKey(state.pageContext.provider, state.pageContext.host), auth);
       const client = createRepositoryClient(state.pageContext, { fetch: platformFetch(state.pageContext), auth: { authenticated: auth.authorized } });
       const repo = await client.getRepository({ signal: controller.signal });
       const location = repo.empty ? { ref: repo.defaultRef || "", kind: "branch", path: "" } : await client.resolveLocation(repo, state.pageContext, { signal: controller.signal });
@@ -1625,7 +1767,11 @@ import { parseRepositoryContext } from "../shared/repository-context.mjs";
     chrome.runtime.onMessage.addListener((message) => {
       if (message.type === "ACTIVE_REPOSITORY_CONTEXT") applyPageContext(message.context, message.updatedAt);
     });
-    chrome.runtime.sendMessage({ type: "GET_ACTIVE_REPOSITORY_CONTEXT" })
+    backgroundRequest("GITLAB_INSTANCE_LIST")
+      .then((response) => {
+        gitlabInstances = response.instances;
+        return backgroundRequest("GET_ACTIVE_REPOSITORY_CONTEXT");
+      })
       .then((response) => applyPageContext(response.context, response.updatedAt))
       .catch(() => applyPageContext({ status: "unsupported", reason: "unavailable" }));
   }

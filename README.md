@@ -11,12 +11,18 @@
 1. 打开 `chrome://extensions` 并启用“开发者模式”。
 2. 点击“加载已解压的扩展程序”，选择本仓库的 `extension/` 目录。
 3. 打开 GitHub 或 GitLab 仓库，再点击工具栏中的枝径图标打开侧栏。
-4. 在侧栏“更多浏览选项 → 平台账户”填入自己注册的 GitHub App Client ID 或 GitLab OAuth Application ID，再按页面步骤登录。Client ID 按平台保存在当前浏览器配置文件；Client Secret 不要填入侧栏。
-
-注册步骤与需要勾选的最小权限见[开发说明：注册并配置 OAuth Client ID](docs/DEVELOPMENT.md#注册并配置-oauth-client-id)。
+4. 在侧栏顶部“平台账户”点“使用 GitHub 登录”或“使用 GitLab 登录”，然后按提示在平台确认。GitHub/GitLab.com 安装者不需要注册应用或填写 Client ID；应用标识由扩展发布者配置。
 5. 展开目录或选择分支/标签；文件在当前仓库标签页打开，Raw 在新标签页打开，下载保存原始字节。分支/标签列表按页加载，更多版本点击“加载更多版本”。
 
-GitHub App 需启用设备授权并将仓库 Contents、Metadata 权限设为只读；GitLab OAuth 应用需启用设备授权并请求 `read_api`。令牌由扩展后台负责刷新和用于所有只读 API 请求。路径搜索首次使用时读取当前版本的目录索引，不下载文件正文；平台返回不完整索引、限流或网络错误时，会显示原因和重试入口。浏览器侧栏左右位置由浏览器设置控制；主题默认跟随系统。
+令牌由扩展后台负责刷新并用于只读 API 请求。GitHub 和 GitLab 发布者应用标识均已配置；真实登录和私有仓库访问仍需分别用平台账号验收。公共仓库可匿名浏览。路径搜索首次使用时读取当前版本的目录索引，不下载文件正文；平台返回不完整索引、限流或网络错误时，会显示原因和重试入口。浏览器侧栏左右位置由浏览器设置控制；主题默认跟随系统。
+
+### 自建 GitLab
+
+在顶部“平台账户 → 私有化 GitLab”填写实例 HTTPS 根地址和该实例的公开 Application ID，点击“添加 GitLab 实例”并允许浏览器访问此主机，然后用自己的该实例账号登录。应用由实例管理员或应用所有者注册一次，使用非保密应用、设备授权和只读 `read_api`，不要填写或分发 Client Secret；GitLab.com 的应用 ID 不能用于其他实例。
+
+支持多实例和自定义 HTTPS 端口；地址不接受账号、路径、查询参数或片段。仅支持 HTTPS 根地址部署和已启用设备授权的 GitLab（建议 17.9+）；HTTP、子路径部署及不支持设备授权的旧版本暂不支持。私有网络需先连接公司网络或 VPN，并使用浏览器信任的证书。
+
+每个实例的授权和令牌单独保存。移除实例会清除其本机令牌和配置；同一主机没有其他端口实例时也移除可选主机权限。Chrome 主机权限不区分端口，但扩展的请求和令牌按完整主机及端口区分；撤销平台授权仍需在 GitLab 账户中操作。
 
 ### 查看交互原型页面
 
@@ -39,7 +45,8 @@ branchway/
     ├── shared/
     │   ├── platform-config.mjs
     │   ├── device-authorization.mjs
-    │   └── repository-context.mjs
+    │   ├── repository-context.mjs
+    │   └── gitlab-instances.mjs
     └── side-panel/
         ├── index.html
         ├── app.js
@@ -61,4 +68,4 @@ branchway/
 
 ## 开发状态
 
-公共仓库读取、GitHub/GitLab 设备授权界面、令牌本地存储和带授权只读 API 请求代理已实现。实际 OAuth 登录需在侧栏填写各自 Client ID；自建 GitLab 主机和发布兼容性验收仍未完成。开发计划及每项验收状态见 [`docs/TASKS.md`](docs/TASKS.md)。
+公共仓库读取、GitHub/GitLab 设备授权界面、令牌本地存储、只读 API 请求代理和自建 GitLab 多实例配置已实现。GitHub/GitLab.com 应用 ID 均由发布者配置，自建实例由管理员提供对应应用 ID。真实授权、私有仓库和商店发布验收仍未完成。开发计划及每项验收状态见 [`docs/TASKS.md`](docs/TASKS.md)。

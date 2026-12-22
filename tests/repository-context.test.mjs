@@ -58,6 +58,16 @@ test("rejects URLs outside the supported HTTPS hosts", () => {
   assert.equal(parseRepositoryContext("https://gitlab.com/group").reason, "not-a-repository");
 });
 
+test("recognizes a configured self-managed GitLab host only when explicitly supplied", () => {
+  const url = "https://gitlab.company.test/group/subgroup/project/-/tree/main/app";
+  assert.equal(parseRepositoryContext(url).reason, "unsupported-host");
+  assert.deepEqual(parseRepositoryContext(url, { gitlabHosts: ["gitlab.company.test"] }), {
+    status: "supported", provider: "GitLab", host: "gitlab.company.test", repositoryPath: "group/subgroup/project",
+    ref: "main", view: "tree", filePath: "app",
+  });
+  assert.equal(parseRepositoryContext("https://gitlab.company.test:8443/group/project", { gitlabHosts: ["gitlab.company.test"] }).reason, "unsupported-host");
+});
+
 test("recognizes encoded branch separators only inside the reference", () => {
   for (const url of ["https://github.com/owner/repo/blob/release%2F1.0/src/main.js", "https://gitlab.com/group/project/-/blob/release%2F1.0/src/main.js"]) {
     const context = parseRepositoryContext(url);

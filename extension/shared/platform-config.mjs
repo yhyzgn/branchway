@@ -1,7 +1,7 @@
 // Public client IDs identify the registered app; they are not secrets. Never add client secrets here.
 export const AUTH_VARIABLES = {
-  GitHub: { oauthClientId: "", oauthScopes: [] },
-  GitLab: { oauthClientId: "", oauthScopes: ["read_api"] },
+  GitHub: { oauthClientId: "Iv23liPrBCWKmXLg3rS2", oauthScopes: [] },
+  GitLab: { oauthClientId: "$$SEC2$$", oauthScopes: ["read_api"] },
 };
 
 export const OAUTH_CONFIG = {
@@ -38,5 +38,10 @@ export function getProviderConfig(provider, overrides = {}) {
   const platform = PLATFORM_CONFIG[provider];
   const auth = AUTH_VARIABLES[provider];
   if (!platform || !auth) throw new TypeError(`Unsupported provider: ${provider}`);
-  return { ...platform, oauth: OAUTH_CONFIG[provider], auth: { ...auth, ...(overrides.auth || {}) } };
+  return {
+    ...platform,
+    ...Object.fromEntries(["host", "apiRoot", "webRoot"].filter((key) => overrides[key]).map((key) => [key, overrides[key]])),
+    oauth: { ...OAUTH_CONFIG[provider], ...(overrides.oauth || {}) },
+    auth: { ...auth, ...(overrides.auth || {}) },
+  };
 }

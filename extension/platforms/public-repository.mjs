@@ -25,7 +25,19 @@ export function createRepositoryClient(context, { fetch: fetchImpl = globalThis.
     throw new TypeError("A supported GitHub or GitLab repository context is required.");
   }
   const { provider, host, repositoryPath } = context;
-  const config = getProviderConfig(provider, { auth });
+  let origin;
+  try {
+    origin = new URL(`https://${host}`);
+  } catch {
+    throw new TypeError("无效的公开仓库地址。");
+  }
+  if (origin.host !== host || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash || !["github.com", "gitlab.com"].includes(origin.hostname) && provider === "GitHub") {
+    throw new TypeError("无效的公开仓库地址。");
+  }
+  const config = getProviderConfig(provider, {
+    auth,
+    ...(provider === "GitLab" ? { host, apiRoot: `https://${host}/api/v4`, webRoot: `https://${host}` } : {}),
+  });
   if (host !== config.host ||
       typeof repositoryPath !== "string" || repositoryPath.split("/").length < 2 ||
       repositoryPath.split("/").some((part) => !part || part === "." || part === ".." || /[\\\0?#]/.test(part))) {
@@ -50,7 +62,7 @@ export function createRepositoryClient(context, { fetch: fetchImpl = globalThis.
         credentials: "omit",
         redirect: "error",
         signal: requestSignal,
-        headers: { ...headers, ...(authenticated ? { Authorization: `Bearer ${accessToken}` } : {}) },
+        headers: { ...headers, ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) },
       });
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw error;
